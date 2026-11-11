@@ -1,0 +1,121 @@
+--- a/scripts/srfree/cycle.py
++++ b/scripts/srfree/cycle.py
+@@ -19,6 +19,7 @@
+ HERE = Path(__file__).resolve().parent
+ sys.path[:0] = [str(HERE / "z0int"), str(HERE / "z0int/profiles")]
+ import free_pool as fp  # noqa: E402
++import boat_shim as shim  # noqa: E402  (z0int/boat_shim.py: the six t_62777d2b providers)
+ import eval_free as ev  # noqa: E402
+ import score as sc  # noqa: E402
+ from tasks import TASKS  # noqa: E402
+@@ -32,6 +33,7 @@
+         fp.COHERE: "cohere", fp.ZAI: "zai", fp.SF: "siliconflow", fp.LLM7: "llm7", **KEYLESS}
+ CONC = {"kilo": 3, "ovh": 1, "llm7": 1}           # parallel models per provider; each model is its own bucket
+ GAP = {"kilo": 2.0, "ovh": 3.0, "llm7": 3.0, "openrouter": 4.0, "nvidia": 2.0, "groq": 2.5}
++PROV.update(shim.prov_extra()); CONC.update(shim.CONC); GAP.update(shim.GAP)   # vercel nous mistral github cloudflare opencode
+ LOG = open(OUT / "cycle.log", "a")
+ LOCK = threading.Lock()
+ 
+@@ -84,7 +86,10 @@
+             inv[name] = {"listed": len(ids), "free": len(free), "models": free}
+         except Exception as e:  # noqa: BLE001
+             inv[name] = {"error": str(e)[:200]}
+-    (OUT / "catalogs.json").write_text(json.dumps({"nim": inv.get("nim", {}).get("models", [])}))
++    inv.update(shim.inventory(fp))   # strict $0 / open-weight catalogs for the six providers; records the $0 proof
++    doc = json.dumps(shim.catalogs_doc(inv, {"nim": inv.get("nim", {}).get("models", [])}))
++    (OUT / "catalogs.json").write_text(doc)
++    STATE.parent.mkdir(parents=True, exist_ok=True); (STATE.parent / "srfree-catalogs.json").write_text(doc)   # $0 proof for free_router.py
+     d = OUT / "inventory"; d.mkdir(exist_ok=True)
+     (d / f"{time.strftime('%Y%m%d')}.json").write_text(json.dumps(
+         {"providers": {"openrouter": {"models": inv.get("openrouter", {}).get("models", [])}}}))
+@@ -109,7 +114,7 @@
+                 have.add((base, mid)); names.add(name)
+     usable, needs_key = [], {}
+     for c in cands:
+-        if c[2] is fp.ANON or os.environ.get(c[2]):
++        if c[2] is fp.ANON or (fp.sp.has_key(c[2]) and fp.sp.resolve_base(c[1])):   # aliases; Cloudflare needs its account id
+             usable.append(c)
+         else:
+             needs_key.setdefault(c[2], 0); needs_key[c[2]] += 1
+@@ -268,7 +273,7 @@
+                 time.sleep(60)
+     rows = [json.loads(l) for l in open(OUT / "rows.jsonl")]
+     for p in ("kilo", "ovh", "llm7", "samba", "siliconflow", "cohere", "zai"):
+-        sc.FREE_CLASS.setdefault(p, "free")
++        sc.FREE_CLASS.setdefault(p, "free")   # vendored score.py already classes the six new providers
+     scores = sc.score(rows) if rows else {}
+     (OUT / "scores.json").write_text(json.dumps(scores, indent=1))
+     STATE.parent.mkdir(parents=True, exist_ok=True); STATE.write_text(json.dumps(st))
+@@ -279,6 +284,7 @@
+         "source": (HERE / "z0int/SOURCE").read_text().strip(), "source_sha": (HERE / "z0int/SOURCE_SHA").read_text().strip(),
+         "started": t0, "finished": time.time(), "minutes": round((time.time() - t0) / 60, 1),
+         "inventory": {k: {kk: v.get(kk) for kk in ("listed", "free", "error") if kk in v} for k, v in inv.items()},
++        "price_zero": shim.price_zero_models(inv),   # credit-bearing models whose catalog row was $0 this cycle (srlane -> best.json)
+         "candidates": len(cands), "reachable_free": len(usable), "needs_key": needs_key,
+         "probe": {"answering": len(alive), "cooling": sum(1 for r in probes if r.get("cooling")),
+                   "tool_calling": sum(1 for r in probes if r.get("tool_call")),
+--- a/scripts/srfree/free_router.py
++++ b/scripts/srfree/free_router.py
+@@ -24,7 +24,9 @@
+ 
+ HERE = Path(__file__).resolve().parent
+ sys.path[:0] = [str(HERE / "z0int")]
+-import free_pool as fp  # noqa: E402
++import free_pool as fp
++import boat_shim as shim  # noqa: E402
++PROOF = Path.home() / "lane/srfree-catalogs.json"   # written by cycle.py each cycle: the $0 proof for vercel/nous
+ 
+ PORT = int(os.environ.get("FREE_ROUTER_PORT", "8099"))
+ POOL_FILE = HERE / "router_pool.json"
+@@ -33,7 +35,7 @@
+ PROV = {"openrouter": (fp.OR, "OPENROUTER_API_KEY"), "nvidia": (fp.NIM, "NVIDIA_API_KEY"), "groq": (fp.GROQ, "GROQ_API_KEY"),
+         "kilo": (fp.KILO, None), "ovh": (fp.OVH, None), "llm7": (fp.LLM7, "LLM7_API_KEY"), "cerebras": (fp.CEREBRAS, "CEREBRAS_API_KEY"),
+         "samba": (fp.SAMBA, "SAMBANOVA_API_KEY"), "cohere": (fp.COHERE, "COHERE_API_KEY"), "zai": (fp.ZAI, "ZAI_API_KEY"),
+-        "siliconflow": (fp.SF, "SILICONFLOW_API_KEY")}
++        "siliconflow": (fp.SF, "SILICONFLOW_API_KEY"), **shim.free_router_extra()}
+ CONC = {"kilo": 3, "ovh": 1, "llm7": 1, "openrouter": 4, "nvidia": 4, "groq": 4}
+ SEM = {p: threading.Semaphore(CONC.get(p, 2)) for p in PROV}
+ LOCK = threading.Lock()
+@@ -49,7 +51,8 @@
+         p = json.loads(POOL_FILE.read_text())["pool"]
+     except (OSError, ValueError, KeyError):
+         p = []
+-    return [m for m in p if m.split("/", 1)[0] in PROV and (PROV[m.split("/", 1)[0]][1] is None or os.environ.get(PROV[m.split("/", 1)[0]][1]))]
++    return [m for m in p if m.split("/", 1)[0] in PROV and (PROV[m.split("/", 1)[0]][1] is None or fp.sp.has_key(PROV[m.split("/", 1)[0]][1]))
++            and fp.sp.free_proven(m.split("/", 1)[0], m.split("/", 1)[1], PROOF)]   # vercel/nous: only $0-proven models
+ 
+ 
+ def cooling(name, now):
+@@ -74,7 +77,10 @@
+ def upstream(name, body, timeout):
+     prov, mid = name.split("/", 1)
+     base, env = PROV[prov]
+-    key = os.environ.get(env) if env else None
++    key = fp.sp.api_key(env) if env else None
++    base = fp.sp.resolve_base(base)   # Cloudflare: needs CLOUDFLARE_ACCOUNT_ID
++    if base is None or (prov in fp.sp.GUARDED and not fp.sp.free_proven(prov, mid, PROOF)):
++        raise urllib.error.URLError(f"{prov}: no account id or no $0 proof")
+     b = dict(body, model=mid, stream=False)
+     b.pop("stream_options", None)
+     if base == fp.OR:
+--- a/srlane.py
++++ b/srlane.py
+@@ -75,7 +75,8 @@
+     with open(LEDGER, 'a') as f:
+         for m, s in scores.items():
+             f.write(json.dumps({'at': iso(now), 'ts': now, 'cycle': t['id'], 'model': m, **{k: s[k] for k in
+-                    ('n', 'reliability', 'accuracy', 'quality_hard', 'n_hard', 'total_p50', 'ttft_p50', 'family_acc')}}) + '\n')
++                    ('n', 'reliability', 'accuracy', 'quality_hard', 'n_hard', 'total_p50', 'ttft_p50', 'family_acc')},
++                    **({'price_zero': True} if m in summ.get('price_zero', []) else {})}) + '\n')
+     (CYCLES / f"{t['id']}.json").write_text(json.dumps(summ, indent=1))
+     # keep-only-wins on the free pool: the latest score per model inside the 24 h window decides
+     latest = {}
+@@ -86,7 +87,7 @@
+     pool = sorted((r for r in latest.values() if _passes(r)), key=lambda r: (-(r['quality_hard'] or 0), r['total_p50'] or 99))
+     cand = {'at': iso(now), 'cycle': t['id'], 'pool': [r['model'] for r in pool], 'size': len(pool),
+             'mean_quality_hard': round(sum(r['quality_hard'] for r in pool) / len(pool), 3) if pool else 0.0,
+-            'rows': {r['model']: {k: r[k] for k in ('quality_hard', 'reliability', 'total_p50', 'cycle')} for r in pool}}
++            'rows': {r['model']: {k: r[k] for k in ('quality_hard', 'reliability', 'total_p50', 'ttft_p50', 'price_zero', 'cycle') if k in r} for r in pool}}
+     try:
+         best = json.loads(BEST.read_text())
+     except (OSError, ValueError):

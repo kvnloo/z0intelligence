@@ -1,0 +1,97 @@
+"""Runtime configuration. Everything is overridable by env (FUNCTIONAL_SR_*) or by constructing Config directly (tests)."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SR_DIR = HERE.parent  # deploy/vllm-sr
+
+DEFAULT_SR = "http://<private:tailnet-ipv4>:30899/v1"      # mbp live
+DEFAULT_SR_SHADOW = "http://<private:tailnet-ipv4>:30898/v1"
+DEFAULT_BOAT = "http://127.0.0.1:8109/v1"          # Boat shim (srfree)
+DEFAULT_LOCAL = "http://127.0.0.1:11530/v1"        # Studio llama-server (never leaves the host)
+
+_ROUTING_CANDIDATES = (
+    Path.home() / "workspace/repos/home/policy/routing.json",
+    Path("/workspace/repos/home/policy/routing.json"),
+)
+
+
+def _norm(url: str) -> str:
+    url = url.rstrip("/")
+    for suffix in ("/chat/completions", "/v1"):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)]
+    return url + "/v1"
+
+
+def _seats_from_env(env) -> list[dict]:
+    """Paid seats are dispatched to a configured bridge endpoint (DirectSDK / Hermes seat / ChatGPT); never through vllm-sr."""
+    raw = env.get("FUNCTIONAL_SR_SEATS", "").strip()
+    if raw:
+        text = Path(raw).read_text() if not raw.startswith(("[", "{")) else raw
+        data = json.loads(text)
+        return data if isinstance(data, list) else data.get("seats", [])
+    seats = []
+    bridge = env.get("FUNCTIONAL_SR_SEAT_BRIDGE_URL", "")  # e.g. the Hermes directsdk plugin's OpenAI-compatible bridge
+    for lane in ("claude", "claude2", "claude3", "claude4"):
+        seats.append({"id": f"paid/{lane}", "kind": "direct_sdk", "lane": lane,
+                      "model": env.get("FUNCTIONAL_SR_SEAT_MODEL", "claude-sonnet-5-5"),
+                      "base_url": bridge, "headers": {"X-Seat-Lane": lane}})
+    seats.append({"id": "paid/chatgpt", "kind": "chatgpt", "lane": "codex",
+                  "model": env.get("FUNCTIONAL_SR_CHATGPT_MODEL", "gpt-6.2-sol"),
+                  "base_url": env.get("FUNCTIONAL_SR_CHATGPT_URL", "")})
+    return seats
+
+
+@dataclass
+class Config:
+    host: str = "127.0.0.1"
+    port: int = 8749
+    sr_url: str = DEFAULT_SR
+    sr_shadow_url: str = DEFAULT_SR_SHADOW
+    boat_url: str = DEFAULT_BOAT
+    local_url: str = DEFAULT_LOCAL
+    local_models: tuple = ("qwen3-8b-q4km",)
+    live_json: Path = field(default_factory=lambda: Path.home() / ".local/state/routing/live.json")
+    routing_json: Path | None = None
+    boat_best: Path = field(default_factory=lambda: Path.home() / ".local/state/boat-lane/srfree/best.json")
+    pool_json: Path = field(default_factory=lambda: SR_DIR / "pool.json")
+    limits_json: Path = field(default_factory=lambda: SR_DIR / "limits.json")
+    pace_json: Path = field(default_factory=lambda: Path.home() / ".z0int/state/posture/free-pace.json")
+    seats: list = field(default_factory=list)
+    lam: float = 1.0                  # O14 lambda (unmeasured, agreed 2026-10-24)
+    live_stale_min: float = 90.0      # live.json older than this is "stale": paid pace unknown, treated as caution
+    probe_timeout: float = 2.0
+    request_timeout: float = 120.0
+    max_body: int = 8 * 1024 * 1024
+    expected_out_tokens: int = 256
+    fallback_attempts: int = 4
+
+    @classmethod
+    def from_env(cls, env=None) -> "Config":
+        env = os.environ if env is None else env
+        c = cls()
+        c.host = env.get("FUNCTIONAL_SR_HOST", c.host)
+        c.port = int(env.get("FUNCTIONAL_SR_PORT", c.port))
+        base = env.get("VLLM_SR_URL") or env.get("ROUTER_BASE") or env.get("FUNCTIONAL_SR_SR_URL")
+        c.sr_url = _norm(base) if base else c.sr_url
+        c.sr_shadow_url = _norm(env.get("FUNCTIONAL_SR_SR_SHADOW_URL", c.sr_shadow_url))
+        c.boat_url = _norm(env.get("FUNCTIONAL_SR_BOAT_URL", c.boat_url))
+        c.local_url = _norm(env.get("FUNCTIONAL_SR_LOCAL_URL", c.local_url))
+        if env.get("FUNCTIONAL_SR_LOCAL_MODELS"):
+            c.local_models = tuple(m for m in env["FUNCTIONAL_SR_LOCAL_MODELS"].split(",") if m)
+        for attr, key in (("live_json", "FUNCTIONAL_SR_LIVE_JSON"), ("boat_best", "FUNCTIONAL_SR_BOAT_BEST"),
+                          ("pool_json", "FUNCTIONAL_SR_POOL_JSON"), ("limits_json", "FUNCTIONAL_SR_LIMITS_JSON"),
+                          ("pace_json", "FUNCTIONAL_SR_PACE_JSON")):
+            if env.get(key):
+                setattr(c, attr, Path(env[key]).expanduser())
+        rj = env.get("FUNCTIONAL_SR_ROUTING_JSON")
+        c.routing_json = Path(rj).expanduser() if rj else next((p for p in _ROUTING_CANDIDATES if p.exists()), None)
+        c.lam = float(env.get("FUNCTIONAL_SR_LAMBDA", c.lam))
+        c.request_timeout = float(env.get("FUNCTIONAL_SR_TIMEOUT", c.request_timeout))
+        c.seats = _seats_from_env(env)
+        return c

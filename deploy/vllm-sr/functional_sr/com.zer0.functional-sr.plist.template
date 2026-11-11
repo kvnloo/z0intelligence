@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Functional SR control plane (Studio). Rendered by `python3 -m functional_sr plist --repo <deployed checkout>`.
+     Install ONLY through the pc card (PC-CARD.draft.md): never `launchctl load` this by hand, never from a sandboxed agent. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zer0.functional-sr</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string>
+    <string>python3</string>
+    <string>-m</string>
+    <string>functional_sr</string>
+    <string>serve</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>{{REPO}}/deploy/vllm-sr</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>FUNCTIONAL_SR_HOST</key>
+    <string>127.0.0.1</string>
+    <key>FUNCTIONAL_SR_PORT</key>
+    <string>{{PORT}}</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>{{HOME}}/.local/state/functional-sr/out.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{HOME}}/.local/state/functional-sr/err.log</string>
+</dict>
+</plist>
