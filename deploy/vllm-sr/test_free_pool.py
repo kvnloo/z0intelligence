@@ -422,3 +422,30 @@ def test_rank_cli_json():
                          capture_output=True, text=True, check=True)
     rows = json.loads(out.stdout)
     assert rows[0]["source"] and set(rows[0]) == {"backend", "model", "score", "source", "n", "date"}
+
+
+def test_429_on_one_openrouter_model_cools_that_model_not_openrouter():
+    # 12-01: a 429 on one free OpenRouter model made an agent drop OpenRouter with ~20 free models untried.
+    # A 429 cools down that model; the provider is exhausted only when every one of its models is cooling.
+    now = 1793937600.0  # 2026-11-06T04:00:00Z
+    st = {"events": [], "blocked": {}}
+    fp.ingest(st, [_attempt_line("or-dots-3-note", 429, "Rate limit exceeded. Please try again in 2h0m0s")], now)
+    fp.assess(st, now)
+    assert "openrouter" not in st["blocked"] and st["blocked"]["or-dots-3-note"]["until"] == now + 7200
+    assert fp.cooling("or-dots-3-note", st, now) and not fp.cooling("or-nemotron-3-ultra", st, now)
+    assert fp.excluded(st, now) == ["or-dots-3-note"]  # every other or-* backend stays in the router
+    ors = [c[0] for c in fp.CANDIDATES if c[0].startswith("or-")]
+    assert len(ors) > 2 and not fp.provider_exhausted("openrouter", st, now, ors)
+    for n in ors:
+        st["blocked"][n] = {"until": now + 600, "why": "429"}
+    assert fp.provider_exhausted("openrouter", st, now, ors)
+    # the reprobe keeps polling every OpenRouter model that is not itself cooling
+    st = {"blocked": {"or-dots-3-note": {"until": now + 7200, "why": "429"}}}
+    assert [c[0] for c in fp.CANDIDATES if c[0].startswith("or-") and not fp.cooling(c[0], st, now)] == ors[:ors.index("or-dots-3-note")] + ors[ors.index("or-dots-3-note") + 1:]
+
+
+def test_no_balance_still_blocks_the_whole_account():
+    now = 1793937600.0
+    st = {"events": [], "blocked": {}}
+    fp.ingest(st, [_attempt_line("zai-glm-5.3-flash", 429, '{"code":"1113","message":"Insufficient balance or no resource package. Please recharge"}')], now)
+    assert "zai" in st["blocked"] and fp.cooling("zai-glm-5.3-flash", st, now)

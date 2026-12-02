@@ -7,7 +7,8 @@
   python3 free_pool.py pace     # every minute (free-pace.timer): track limits, pull capped backends, redeploy
 
 `pace` reads the router's own traffic (no probe calls) and counts each quota bucket against limits.json: Groq per
-model, OpenRouter :free / Kilo / NIM per account. It parses every upstream 429's own reset ("try again in 7m12s",
+model, OpenRouter :free / Kilo / NIM per account. A 429 cools down only the model that sent it (a provider is out only when
+every one of its models is cooling, provider_exhausted). It parses every upstream 429's own reset ("try again in 7m12s",
 X-RateLimit-Reset, Kilo's PROMOTION_MODEL_LIMIT_REACHED), blocks a bucket until then or at 95% of a window, and
 re-renders + redeploys without backends blocked >= 10 min, only when that set changes. State:
 ~/.z0int/state/posture/free-pace.json, which burn-pace reports as lane "free".
@@ -407,8 +408,7 @@ def reprobe(st, now, cands=None):
     if cands is None:
         refresh_catalogs()
     old, cands = pool_rows(), cands if cands is not None else candidates()
-    blocked = {b for b, v in st.get("blocked", {}).items() if v["until"] > now}
-    todo = [c for c in cands if bucket(c[0]) not in blocked or c[0] not in old]
+    todo = [c for c in cands if not cooling(c[0], st, now) or c[0] not in old]
     with cf.ThreadPoolExecutor(8) as ex:
         fresh = dict(zip([c[0] for c in todo], ex.map(lambda c: probe(c, sizes="max_ok_tokens" not in old.get(c[0], {})
                                                                                         or ctx_open(old.get(c[0], {}))), todo)))
@@ -674,15 +674,19 @@ def _attempts(st, seen, attempts, ts, now):
         if key in seen or a.get("status_code") is None:
             continue
         seen[key] = now
-        b = bucket(a.get("model", ""))
+        model = a.get("model", "")
+        b = bucket(model)
         if a.get("status_code") != 200:
             st["events"].append([ts, b, 0])  # a refused call still spends a request
         code, err = a.get("status_code"), a.get("error") or ""
-        if code == 402 or (code == 429 and DEAD_429.search(err)):
-            # no free balance at all (insufficient funds): not free until it answers again; recheck in 6 h
+        if code == 402 or (code == 429 and DEAD_429.search(err) and "PROMOTION_MODEL_LIMIT_REACHED" not in err):
+            # no free balance at all (insufficient funds): the whole account is out; recheck in 6 h
             until, why = ts + NO_BALANCE_S, f"{code} no balance: " + err[:150]
         elif code == 429:
-            until, why = ts + reset_after(err, ts), "429: " + err[:160]
+            # A 429 cools down THIS model only, never its provider (12-01: one OpenRouter :free 429 made an agent
+            # drop OpenRouter with ~20 free models untried). The provider is out only when every model is cooling
+            # (provider_exhausted), or when counted usage hits a pooled account cap (assess, pre-emptive).
+            b, until, why = model, ts + reset_after(err, ts), "429: " + err[:160]
         else:
             continue
         if until > st["blocked"].get(b, {}).get("until", 0):
@@ -714,9 +718,20 @@ def assess(st, now):
     return usage
 
 
+def cooling(name, st, now, min_s=0):
+    """Backend *name* is cooling down: its own 429 cooldown, or its whole account blocked (no balance / counted cap)."""
+    bl = st.get("blocked", {})
+    return any(bl.get(k, {}).get("until", 0) - now > min_s for k in (name, bucket(name)))
+
+
+def provider_exhausted(provider, st, now, names=None):
+    """A provider is done only when EVERY one of its models is cooling down. One model's 429 never ends it."""
+    names = [n for n in (names or [c[0] for c in candidates()]) if bucket(n) == provider or n.startswith(provider + "-")]
+    return bool(names) and all(cooling(n, st, now) for n in names)
+
+
 def excluded(st, now):
-    long = {b for b, v in st["blocked"].items() if v["until"] - now >= EXCLUDE_S}
-    return sorted(c[0] for c in CANDIDATES if bucket(c[0]) in long)
+    return sorted(c[0] for c in CANDIDATES if cooling(c[0], st, now, EXCLUDE_S - 1))
 
 
 FAILED = {"candidates_exhausted", "circuit_open", "side_effect_failure", "non_retryable", "max_attempts_exceeded",
@@ -917,7 +932,8 @@ def inventory(cfg=None, st=None, now=None):
     quality, groups = model_quality(), {}
     for n in names:
         b = bucket(n)
-        lim, row, why = limits(b), usage.get(b, {}), blocked.get(b, {}).get("why")
+        lim, row = limits(b), usage.get(b, {})
+        why = blocked.get(n, {}).get("why") or blocked.get(b, {}).get("why")
         caps = {k: lim.get(kind, {}).get(w) for k, (kind, w) in WIN.items()}
         cell = lambda k: f"{WIN[k][0]}_{WIN[k][1]}s"
         left = {k: (caps[k] - (_frac(row[cell(k)])[0] if cell(k) in row else 0)) if caps[k] else None for k in caps}
@@ -931,7 +947,7 @@ def inventory(cfg=None, st=None, now=None):
         groups.setdefault(model_key(n), []).append(
             {"backend": n, "endpoint": f"vllm-sr/b/{n}", "bucket": b, "rpm_cap_shared": cap, "bucket_models": per_bucket[b],
              "headroom_rpm": head, "blocked": why or False,
-             "caps": caps, "left": left, "until": blocked.get(b, {}).get("until")})
+             "caps": caps, "left": left, "until": max(blocked.get(n, {}).get("until", 0), blocked.get(b, {}).get("until", 0)) or None})
     models = sorted(({"model": k, "endpoint": f"vllm-sr/m/{k}", "quality": quality.get(k, {}), "hosts": hs,
                       "headroom_rpm": round(sum(h["headroom_rpm"] or 0 for h in hs), 2)} for k, hs in groups.items()),
                     key=lambda m: (-m["quality"].get("quality", 0), -m["headroom_rpm"]))
