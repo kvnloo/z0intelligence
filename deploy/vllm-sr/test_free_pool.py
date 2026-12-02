@@ -468,3 +468,60 @@ def test_keyless_hosts_get_no_authorization_header(monkeypatch):
     fp.call(fp.GROQ, "GROQ_API_KEY", "openai/gpt-oss-20b", {"messages": []})
     assert seen["h"]["Authorization"] == "Bearer x"
     assert fp.CLOSED.search("claude-opus-5-5") and not fp.CLOSED.search("gpt-oss:120b")
+
+
+def _fake_provider():
+    """Local OpenAI-style host: ok-*, rl (one 429 with Retry-After 1, then 200), yearly (429, Retry-After 9e6), gone."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = {"rl": 0, "inflight": 0, "peak": 0}
+    lock = threading.Lock()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            m = body["model"]
+            with lock:
+                seen["inflight"] += 1; seen["peak"] = max(seen["peak"], seen["inflight"])
+            __import__("time").sleep(0.2)
+            with lock:
+                seen["inflight"] -= 1
+            if m == "rl" and seen["rl"] == 0 or m == "yearly":
+                seen["rl"] += m == "rl"
+                code, out, hdr = 429, b'{"message":"API rate limit exceeded"}', {"Retry-After": "1" if m == "rl" else "9000000"}
+            elif m == "gone":
+                code, out, hdr = 410, b'{"detail":"has reached its end of life"}', {}
+            else:
+                code, hdr = 200, {}
+                out = json.dumps({"choices": [{"message": {"content": "PONG"}}]}).encode()
+            self.send_response(code)
+            for k, v in hdr.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_port}", seen
+
+
+def test_broadcast_sends_one_prompt_to_every_model_at_once():
+    srv, base, seen = _fake_provider()
+    try:
+        cands = [(f"t-ok{i}", base, fp.ANON, f"ok{i}", 1000) for i in range(12)]
+        cands += [("t-rl", base, fp.ANON, "rl", 1000), ("t-yearly", base, fp.ANON, "yearly", 1000),
+                  ("t-gone", base, fp.ANON, "gone", 1000), ("t-cool", base, fp.ANON, "ok-cool", 1000)]
+        st = {"blocked": {"t-cool": {"until": 4e12, "why": "429"}}}
+        r = fp.broadcast("ping", cands, st=st, timeout=10, deadline_s=30)
+        rows = {o["name"]: o for o in r["rows"]}
+        assert r["sent"] == 15 and r["skipped_cooling"] == 1
+        assert seen["peak"] >= 12                                   # all in flight together, not first-n
+        assert r["answered"] == 13                                  # 12 ok + rl after its 1 s reset
+        assert rows["t-rl"]["ok"] and rows["t-rl"]["attempt"] == 1
+        assert not rows["t-yearly"]["ok"] and rows["t-yearly"]["cooling_s"] >= 9000000   # header reset honoured, no retry
+        assert st["blocked"]["t-yearly"]["until"] > st["blocked"]["t-rl"]["until"]       # cools that model only
+        assert rows["t-gone"].get("gone") and rows["t-cool"]["status"] == "cooling"
+    finally:
+        srv.shutdown()

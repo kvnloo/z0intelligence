@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -107,7 +108,11 @@ def call(base, env, model, body, timeout=90):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.load(r), time.time() - t0
     except urllib.error.HTTPError as e:
-        return e.code, e.read()[:200].decode(errors="replace"), time.time() - t0
+        text = e.read()[:200].decode(errors="replace")
+        ra = (e.headers.get("Retry-After") or "").strip() if e.headers else ""
+        if e.code == 429 and ra.isdigit():  # OVH puts its reset only in the header (anonymous: 1 call/year/IP)
+            text += f" try again in {ra}s"
+        return e.code, text, time.time() - t0
     except Exception as e:  # timeouts, TLS, DNS
         return "error", str(e)[:200], time.time() - t0
 
@@ -1044,6 +1049,80 @@ def fanout(prompt, models=REASONERS, n=3, system=None, workers=3):
 
 
 
+GONE = re.compile(r"no longer available|end of life|does not exist|model_not_found|not found for account|"
+                  r"requires a non-empty 'tools'", re.I)
+PER_IP = {KILO: 3, OVH: 1, LLM7: 1}  # keyless hosts that limit per caller IP: requests in flight from one egress IP
+
+
+def broadcast(prompt, cands=None, st=None, max_tokens=512, timeout=90, deadline_s=180, retry_within=90):
+    """ONE prompt to EVERY free model at the same time, within each model's rate limit.
+
+    Owner, 11-05: "SR use all available free models in parallel while respecting rate limits"; 12-02: "a semantic
+    router should be able to send all 64 models in parallel". fanout() above stops at the first n answers; this sends
+    to all of them. Models already cooling in *st* (e.g. a yearly anonymous cap) are reported, not called. Hosts in
+    PER_IP keep a few requests in flight; every other model gets its own request at once. A 429 cools THAT model only
+    (reset_after; never the provider) and is retried once when its reset is within *retry_within* s and the deadline.
+    404/410 and tool-only refusals are marked gone. Returns {sent, answered, skipped_cooling, wall_s, rows}."""
+    cands = list(candidates() if cands is None else cands)
+    st = {"blocked": {}} if st is None else st
+    st.setdefault("blocked", {})
+    t0 = time.time()
+    lock = threading.Lock()
+    sems = {b: threading.Semaphore(n) for b, n in PER_IP.items()}
+    live = [c for c in cands if not cooling(c[0], st, t0)]
+    skipped = [{"name": c[0], "model": c[3], "status": "cooling", "ok": False,
+                "until": max(st["blocked"].get(k, {}).get("until", 0) for k in (c[0], bucket(c[0])))}
+               for c in cands if cooling(c[0], st, t0)]
+    ready = threading.Barrier(len(live)) if live else None
+
+    def one(c):
+        name, base, env, model, _ctx = c
+        row = {"name": name, "model": model, "ok": False}
+        try:
+            ready.wait(timeout=10)  # release every request together
+        except threading.BrokenBarrierError:
+            pass
+        row["sent_at"] = time.time()
+        for attempt in (0, 1):
+            sem = sems.get(base)
+            if sem:
+                sem.acquire()
+            try:
+                code, out, dt = call(base, env, model, {"messages": [{"role": "user", "content": prompt}],
+                                                        "max_tokens": max_tokens}, timeout)
+            finally:
+                if sem:
+                    sem.release()
+            row.update(status=code, secs=round(dt, 2), attempt=attempt)
+            if code == 200 and isinstance(out, dict):
+                msg = ((out.get("choices") or [{}])[0].get("message") or {})
+                text = (msg.get("content") or "").strip()
+                row.update(ok=bool(text), text=text[:200])
+                if not text:
+                    row["why"] = "empty answer (reasoning only)" if msg.get("reasoning") or msg.get("reasoning_content") else "empty answer"
+                return row
+            err = out if isinstance(out, str) else json.dumps(out)[:300]
+            row["why"] = (err or "")[:200]
+            if code == 429:
+                wait = max(reset_after(err or "", time.time()), 1)
+                with lock:
+                    st["blocked"][name] = {"until": time.time() + wait, "why": "429: " + (err or "")[:120]}
+                if attempt == 0 and wait <= retry_within and time.time() + wait + timeout / 3 < t0 + deadline_s:
+                    time.sleep(wait)
+                    continue
+                row["cooling_s"] = round(wait)
+            elif code in (404, 410) or GONE.search(err or ""):
+                row["gone"] = True
+            return row
+        return row
+
+    with cf.ThreadPoolExecutor(max(1, len(live))) as ex:
+        rows = list(ex.map(one, live))
+    rows += skipped
+    return {"sent": len(live), "answered": sum(1 for r in rows if r["ok"]), "skipped_cooling": len(skipped),
+            "wall_s": round(time.time() - t0, 1), "rows": rows}
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["probe"]:
         with cf.ThreadPoolExecutor(8) as ex:
@@ -1059,6 +1138,11 @@ if __name__ == "__main__":
         m = sys.argv[2]
         r = fanout(sys.argv[3], n=1)[0][0] if m == "any" else ask(m, sys.argv[3])
         print(json.dumps(r))
+    elif sys.argv[1:2] == ["broadcast"]:  # free_pool.py broadcast "<prompt>": one prompt to every free model at once
+        r = broadcast(sys.argv[2])
+        print(json.dumps({k: v for k, v in r.items() if k != "rows"}))
+        for o in sorted(r["rows"], key=lambda o: (not o["ok"], o.get("secs") or 0)):
+            print(json.dumps({k: o.get(k) for k in ("name", "ok", "status", "secs", "why", "gone", "cooling_s")})[:240])
     elif sys.argv[1:2] == ["rank"]:  # free_pool.py rank [--json]: backends best-first with score and source
         r = rank()
         if "--json" in sys.argv:
