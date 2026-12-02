@@ -43,23 +43,45 @@ def _rows():
         return list(rows)
 
 
-def _state(provider,rows,config,now):
+def _model(extra):return extra.get('quota_model') or extra.get('model')
+
+
+def known_models(provider,rows,config):
+    """Every model this provider is configured or was seen to serve; provider exhaustion needs all of them cooling."""
+    provider=name(provider)
+    models={config.get('defaults',{}).get(provider)}
+    for key in ('validated_free_routes','sidestep_order'):
+        models|={e.get('model') for e in config.get(key) or [] if e.get('provider')==provider}
+    models|={_model(r['extra']) for r in rows if r.get('provider')==provider}
+    return sorted(m for m in models if isinstance(m,str) and m)
+
+
+def _state(provider,rows,config,now,model=None):
     provider=name(provider)
     events=[r for r in rows if r.get('provider')==provider]
     acquired={r['trace_id']:r for r in events if r['extra']['status']=='acquired'}
     released={r['trace_id']:r for r in events if r['extra']['status']=='released'}
     health=[r for r in events if r['extra']['status'] in ('released','health_reset')]
-    blocked=False;until=0;last=None
+    blocked=False;until=0;last=None;cooling={}
     for row in health:
         extra=row['extra']
-        if extra['status']=='health_reset':blocked=False;until=0;last=None;continue
+        if extra['status']=='health_reset':blocked=False;until=0;last=None;cooling={};continue
         if not extra.get('physical_call_attempted',True):continue
         status=extra.get('http_status');last=status
+        ends=row['ts']+extra.get('cooldown_seconds',config.get('health_cooldown_seconds',60))
         if status in (401,403):blocked=True
-        elif status in (402,429):until=max(until,row['ts']+extra.get('cooldown_seconds',config.get('health_cooldown_seconds',60)))
+        elif status==429 and _model(extra):
+            # A 429 cools down THAT model only, never its provider (12-01: one model's 429 took a whole provider
+            # out with its other models untried). The provider is out only when every known model is cooling.
+            cooling[_model(extra)]=max(cooling.get(_model(extra),0),ends)
+        elif status in (402,429):until=max(until,ends)  # no balance, or a 429 with no model to blame
         elif status==0 or (isinstance(status,int) and status>=500):
             until=max(until,row['ts']+config.get('health_error_ttl_seconds',30))
         # A late success from another in-flight call cannot erase a 403 or active cooldown.
+    cooling={m:t for m,t in cooling.items() if t>now}
+    models=known_models(provider,rows,config)
+    exhausted=bool(models) and all(m in cooling for m in models)
+    model_until=cooling.get(model,0) if model else (max(cooling.values()) if exhausted else 0)
     cap=config.get('provider_caps',{}).get(provider)
     inflight=len(set(acquired)-set(released))
     reason='eligible_unprobed' if last is None else 'healthy'
@@ -67,21 +89,23 @@ def _state(provider,rows,config,now):
     elif cap<=0:reason='cap_zero'
     elif blocked:reason='account_blocked'
     elif until>now:reason='funds_exhausted' if last==402 else 'cooldown'
+    elif model_until>now:reason='cooldown'
     elif inflight>=cap:reason='inflight_cap'
     return {'provider':provider,'cap':cap,'inflight':inflight,'available':reason in ('healthy','eligible_unprobed'),
-        'reason':reason,'unhealthy':blocked or until>now,'cooldown_until':until,
+        'reason':reason,'unhealthy':blocked or until>now or model_until>now,'cooldown_until':max(until,model_until),
+        'cooling_models':cooling,'provider_exhausted':exhausted,
         'last_http_status':last,'held_tokens':sorted(set(acquired)-set(released))}
 
 
-def snapshot(provider,config=None):
-    return _state(name(provider),_rows(),config or policy(),time.time())
+def snapshot(provider,config=None,model=None):
+    return _state(name(provider),_rows(),config or policy(),time.time(),model)
 
 
 def acquire(provider,call_id,context=None):
     provider=name(provider);config=policy();context=context or {}
     if provider not in config['provider_caps'] or not isinstance(call_id,str) or not 1<=len(call_id)<=200:raise ValueError('Invalid admission identity')
     with locked('provider-'+provider):
-        rows=_rows();state=_state(provider,rows,config,time.time())
+        rows=_rows();state=_state(provider,rows,config,time.time(),_model(context))
         from .quota_budget import project
         quota=project(provider,context.get('quota_model'),config,context.get('quota_reserved_tokens'))
         if quota is not None and not quota['allowed']:
