@@ -445,9 +445,10 @@ def render(exclude=(), out=HERE / "config.yaml"):
         sys.exit("no candidate passed the tool probe; refusing to render an empty pool")
     models, cards, refs = [], [], []
     for name, base, env, model, claimed in live:
-        # Backend = quota bucket, so the circuit breaker trips per bucket: one Groq model (own limits) never
-        # benches its siblings, while NIM/OpenRouter models share their account's breaker.
-        backend = {"name": bucket(name), "provider": "vllm", "openai_compat_gateway": True,
+        # Backend = this model, never its provider: the router's circuit breaker is keyed by backend name, so a
+        # shared name let one model's 429s bench every model of that provider for the cooldown. A provider is out
+        # only when every one of its models' breakers is open (12-01). Account quotas stay in pace/limits.json.
+        backend = {"name": name, "provider": "vllm", "openai_compat_gateway": True,
                    "base_url": base, "weight": 100, "extra_headers": UA}
         if env:
             backend["api_key_env"] = env
@@ -464,7 +465,7 @@ def render(exclude=(), out=HERE / "config.yaml"):
     credit = []
     for name, base, env, model, ctx in CREDIT:
         models.append({"name": name, "provider_model_id": model, "backend_refs": [
-            {"name": "cerebras", "provider": "vllm", "openai_compat_gateway": True, "base_url": base, "api_key_env": env,
+            {"name": name, "provider": "vllm", "openai_compat_gateway": True, "base_url": base, "api_key_env": env,
              "weight": 100}]})
         cards.append({"name": name, "context_window_size": ctx})
         credit.append({"model": name, "use_reasoning": False})
@@ -472,7 +473,7 @@ def render(exclude=(), out=HERE / "config.yaml"):
     local = []
     for name, base, env, model, ctx in LOCAL:
         models.append({"name": name, "provider_model_id": model, "backend_refs": [
-            {"name": "local", "provider": "vllm", "openai_compat_gateway": True, "base_url": base,
+            {"name": name, "provider": "vllm", "openai_compat_gateway": True, "base_url": base,
              "api_key_env": "FREE_ANON_API_KEY", "weight": 100, "extra_headers": UA}]})
         cards.append({"name": name, "context_window_size": ctx})
         local.append({"model": name, "use_reasoning": False})

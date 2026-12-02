@@ -1493,7 +1493,7 @@ providers:
   - name: nim-step-5-preview
     provider_model_id: stepfun-ai/step-5-preview
     backend_refs:
-    - name: nim
+    - name: nim-step-5-preview
       provider: vllm
       openai_compat_gateway: true
       base_url: https://integrate.api.nvidia.com/v1
@@ -1504,7 +1504,7 @@ providers:
   - name: or-nemotron-3.5-super-vl
     provider_model_id: nvidia/nemotron-3.5-super-vl:free
     backend_refs:
-    - name: openrouter
+    - name: or-nemotron-3.5-super-vl
       provider: vllm
       openai_compat_gateway: true
       base_url: https://openrouter.ai/api/v1
@@ -1514,7 +1514,7 @@ providers:
   - name: or-nemotron-3-ultra
     provider_model_id: nvidia/nemotron-3-ultra-550b-a55b:free
     backend_refs:
-    - name: openrouter
+    - name: or-nemotron-3-ultra
       provider: vllm
       openai_compat_gateway: true
       base_url: https://openrouter.ai/api/v1
@@ -1524,7 +1524,7 @@ providers:
   - name: nim-nemotron-3-ultra
     provider_model_id: nvidia/nemotron-3-ultra-550b-a55b
     backend_refs:
-    - name: nim
+    - name: nim-nemotron-3-ultra
       provider: vllm
       openai_compat_gateway: true
       base_url: https://integrate.api.nvidia.com/v1
@@ -1534,7 +1534,7 @@ providers:
   - name: or-dots-3-note
     provider_model_id: dots-studio/dots-3-note-preview:free
     backend_refs:
-    - name: openrouter
+    - name: or-dots-3-note
       provider: vllm
       openai_compat_gateway: true
       base_url: https://openrouter.ai/api/v1
@@ -1544,7 +1544,7 @@ providers:
   - name: or-flint-v1
     provider_model_id: recursive/flint-v1.0:free
     backend_refs:
-    - name: openrouter
+    - name: or-flint-v1
       provider: vllm
       openai_compat_gateway: true
       base_url: https://openrouter.ai/api/v1
@@ -1564,7 +1564,7 @@ providers:
   - name: nim-nemotron-3.5-lightning
     provider_model_id: nvidia/nemotron-3.5-lightning-30b-a3b
     backend_refs:
-    - name: nim
+    - name: nim-nemotron-3.5-lightning
       provider: vllm
       openai_compat_gateway: true
       base_url: https://integrate.api.nvidia.com/v1
@@ -1574,7 +1574,7 @@ providers:
   - name: or-nemotron-3.5-lightning
     provider_model_id: nvidia/nemotron-3.5-lightning:free
     backend_refs:
-    - name: openrouter
+    - name: or-nemotron-3.5-lightning
       provider: vllm
       openai_compat_gateway: true
       base_url: https://openrouter.ai/api/v1
@@ -1584,7 +1584,7 @@ providers:
   - name: or-xing4.0-29b
     provider_model_id: xingchen-agi/xing4.0-29b-a4b:free
     backend_refs:
-    - name: openrouter
+    - name: or-xing4.0-29b
       provider: vllm
       openai_compat_gateway: true
       base_url: https://openrouter.ai/api/v1
@@ -1604,7 +1604,7 @@ providers:
   - name: or-nemotron-nano-omni
     provider_model_id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
     backend_refs:
-    - name: openrouter
+    - name: or-nemotron-nano-omni
       provider: vllm
       openai_compat_gateway: true
       base_url: https://openrouter.ai/api/v1
@@ -1624,7 +1624,7 @@ providers:
   - name: nim-minimax-m3.1-flash
     provider_model_id: minimaxai/minimax-m3.1-flash
     backend_refs:
-    - name: nim
+    - name: nim-minimax-m3.1-flash
       provider: vllm
       openai_compat_gateway: true
       base_url: https://integrate.api.nvidia.com/v1
@@ -1634,7 +1634,7 @@ providers:
   - name: nim-mistral-large-4
     provider_model_id: mistralai/mistral-large-4-1t-a52b
     backend_refs:
-    - name: nim
+    - name: nim-mistral-large-4
       provider: vllm
       openai_compat_gateway: true
       base_url: https://integrate.api.nvidia.com/v1
@@ -1644,7 +1644,7 @@ providers:
   - name: nim-laguna-xs-2.1
     provider_model_id: poolside/laguna-xs-2.1
     backend_refs:
-    - name: nim
+    - name: nim-laguna-xs-2.1
       provider: vllm
       openai_compat_gateway: true
       base_url: https://integrate.api.nvidia.com/v1
@@ -1654,7 +1654,7 @@ providers:
   - name: cohere-command-a-reasoning
     provider_model_id: command-a-reasoning-08-2025
     backend_refs:
-    - name: cohere
+    - name: cohere-command-a-reasoning
       provider: vllm
       openai_compat_gateway: true
       base_url: https://api.cohere.ai/compatibility/v1
@@ -1664,7 +1664,7 @@ providers:
   - name: cohere-command-a-plus
     provider_model_id: command-a-plus-05-2026
     backend_refs:
-    - name: cohere
+    - name: cohere-command-a-plus
       provider: vllm
       openai_compat_gateway: true
       base_url: https://api.cohere.ai/compatibility/v1
@@ -1674,7 +1674,7 @@ providers:
   - name: cohere-north-mini-code
     provider_model_id: north-mini-code-1.0
     backend_refs:
-    - name: cohere
+    - name: cohere-north-mini-code
       provider: vllm
       openai_compat_gateway: true
       base_url: https://api.cohere.ai/compatibility/v1
@@ -1694,7 +1694,7 @@ providers:
   - name: local-qwen3-8b
     provider_model_id: qwen3-8b-q4km
     backend_refs:
-    - name: local
+    - name: local-qwen3-8b
       provider: vllm
       openai_compat_gateway: true
       base_url: http://100.113.138.100:11530/v1

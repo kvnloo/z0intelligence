@@ -191,7 +191,7 @@ def credential_available(provider, config):
 def available(provider, config):
     from .provider_saturation import snapshot
     policy,_=configuration()
-    return credential_available(provider,config) and snapshot(provider)['available'] and (not free_required(policy) or free_route(policy,provider,policy['defaults'].get(provider)) is not None)
+    return credential_available(provider,config) and snapshot(provider,model=policy['defaults'].get(provider))['available'] and (not free_required(policy) or free_route(policy,provider,policy['defaults'].get(provider)) is not None)
 
 
 def free_route(policy, provider, model):

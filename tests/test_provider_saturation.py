@@ -186,3 +186,34 @@ def test_rows_reuse_parse_only_while_stream_is_unchanged():
     assert [r['trace_id'] for r in p._rows()]==['a1']
     with path.open('a') as stream:stream.write(json.dumps({**admit,'trace_id':'a2'})+'\n')
     assert [r['trace_id'] for r in p._rows()]==['a1','a2']
+
+
+def test_429_on_one_model_cools_that_model_not_its_provider(monkeypatch):
+    # 12-01: one model's 429 took its whole provider out with the provider's other models untried.
+    # A 429 cools down that model; the provider is exhausted only when every one of its models is cooling.
+    policy,_=w.configuration()
+    policy['provider_caps']['openrouter']=4
+    hot,other='nvidia/nemotron-3-super-120b-a12b:free','qwen/qwen3-coder:free'
+    p.release(p.acquire('openrouter','a',{'quota_model':other})['token'],'openrouter',200,10)  # seen serving 2 models
+    p.release(p.acquire('openrouter','b',{'quota_model':hot})['token'],'openrouter',429,10,retry_after=600)
+    assert not p.snapshot('openrouter',model=hot)['available']
+    assert p.snapshot('openrouter',model=hot)['reason']=='cooldown'
+    assert p.snapshot('openrouter',model=other)['available']
+    state=p.snapshot('openrouter')
+    assert state['available'] and not state['provider_exhausted'] and list(state['cooling_models'])==[hot]
+    assert not p.acquire('openrouter','c',{'quota_model':hot})['admitted']
+    assert p.acquire('openrouter','d',{'quota_model':other})['admitted']
+    # every model cooling: now the provider is exhausted
+    p.release(p.acquire('openrouter','e',{'quota_model':other})['token'],'openrouter',429,10,retry_after=600)
+    state=p.snapshot('openrouter')
+    assert not state['available'] and state['provider_exhausted'] and state['reason']=='cooldown'
+    now=time.time();monkeypatch.setattr(p.time,'time',lambda:now+601)
+    assert p.snapshot('openrouter')['available']
+
+
+def test_no_balance_402_still_blocks_the_whole_provider():
+    policy,_=w.configuration()
+    policy['provider_caps']['openrouter']=4
+    p.release(p.acquire('openrouter','a',{'quota_model':'qwen/qwen3-coder:free'})['token'],'openrouter',200,10)
+    p.release(p.acquire('openrouter','b',{'quota_model':'nvidia/nemotron-3-super-120b-a12b:free'})['token'],'openrouter',402,10)
+    assert p.snapshot('openrouter',model='qwen/qwen3-coder:free')['reason']=='funds_exhausted'
