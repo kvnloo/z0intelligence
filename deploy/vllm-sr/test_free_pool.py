@@ -468,3 +468,18 @@ def test_keyless_hosts_get_no_authorization_header(monkeypatch):
     fp.call(fp.GROQ, "GROQ_API_KEY", "openai/gpt-oss-20b", {"messages": []})
     assert seen["h"]["Authorization"] == "Bearer x"
     assert fp.CLOSED.search("claude-opus-5-5") and not fp.CLOSED.search("gpt-oss:120b")
+
+
+def test_router_circuit_breaker_is_per_model_not_per_provider():
+    # The router keys its circuit breaker by backend_refs name. A shared provider name let one model's 429s open
+    # the breaker for every model of that provider (12-01). Each model must be its own breaker key.
+    import yaml, tempfile
+    out = Path(tempfile.mkdtemp()) / "c.yaml"
+    fp.render(out=out)
+    models = yaml.safe_load(out.read_text())["providers"]["models"]
+    keys = [m["backend_refs"][0]["name"] for m in models]
+    assert keys == [m["name"] for m in models] and len(set(keys)) == len(keys)
+    ors = [m["name"] for m in models if m["name"].startswith("or-")]
+    assert len(ors) > 1  # several OpenRouter models, several breakers
+    committed = yaml.safe_load((Path(fp.__file__).parent / "config.yaml").read_text())["providers"]["models"]
+    assert all(m["backend_refs"][0]["name"] == m["name"] for m in committed)

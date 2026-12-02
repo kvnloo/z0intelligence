@@ -54,7 +54,7 @@ Turbo v1 (PR #176) never ran more than one call at a time; the router fixes that
 `free_pool.py probe` tests every zero-cost backend (tool call, then 6K/30K/100K-token prompts) into `pool.json`;
 `free_pool.py render` writes `config.yaml`. `vllm-sr/free` (= `auto`) tries them most capable first,
 `vllm-sr/turbo` fastest first; on 408/413/429/5xx the router moves to the next one (up to the whole pool), and the
-circuit breaker skips a backend for 120 s after two failures. Auth/billing failures (401/402/403) are left out of
+circuit breaker skips a model for 30 s after five failures (one breaker per model, never per provider). Auth/billing failures (401/402/403) are left out of
 the pool; rate-limited ones stay in. Re-run probe + render + `deploy.sh` to refresh the pool.
 
 ## Not yet
