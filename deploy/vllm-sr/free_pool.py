@@ -82,8 +82,9 @@ CANDIDATES = [
     ("zai-glm-5.3-flash", ZAI, "ZAI_API_KEY", "glm-5.3-flash", 200000),
     ("samba-glm-5.3", SAMBA, "SAMBANOVA_API_KEY", "GLM-5.3", 131072),
     ("samba-minimax-m3.1-flash", SAMBA, "SAMBANOVA_API_KEY", "MiniMax-M3.1-Flash", 131072),
-    ("llm7-deepseek-v4-pro", LLM7, ANON, "deepseek-v4-pro", 131072),
-    ("llm7-glm-5.3", LLM7, ANON, "glm-5.3", 131072),
+    # llm7 needs a (free) key since 12-01: anonymous calls get 401 "Missing API key".
+    ("llm7-deepseek-v4-pro", LLM7, "LLM7_API_KEY", "deepseek-v4-pro", 131072),
+    ("llm7-glm-5.3", LLM7, "LLM7_API_KEY", "glm-5.3", 131072),
 ]
 TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Weather for a city",
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
@@ -97,9 +98,10 @@ def call(base, env, model, body, timeout=90):
         return "no-key", None, 0.0
     if base == OR:
         body["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}, "allow_fallbacks": True}
-    req = urllib.request.Request(base + "/chat/completions", data=json.dumps({"model": model, **body}).encode(),
-                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                                          "User-Agent": "vllm-sr-free-pool/1"})
+    headers = {"Content-Type": "application/json", "User-Agent": "vllm-sr-free-pool/1"}
+    if env:  # keyless hosts get no Authorization at all: OVH answers 403 to "Bearer anonymous" (12-01)
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(base + "/chat/completions", data=json.dumps({"model": model, **body}).encode(), headers=headers)
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -282,7 +284,8 @@ INVENTORY = Path("/mnt/zer0models/z0-wt/salvage/free-lanes/inventory")
 POOL = Path.home() / ".z0int/state/posture/pool.json"  # live re-probe; HERE/pool.json is the committed seed
 REPROBE_S = 6 * 3600
 # GPT/Claude/Grok have owner-mandated routes of their own; Google is banned from the router (no_google_guard).
-CLOSED = re.compile(r"^(openai/(?!gpt-oss)|anthropic/|x-ai/)|gemini|google|gemma|palm|bard", re.I)
+# Bare claude-*/gpt-*/grok ids are resales of closed models on keyless hosts (llm7 lists claude-opus-*, 12-01).
+CLOSED = re.compile(r"^(openai/(?!gpt-oss)|anthropic/|x-ai/)|gemini|google|gemma|palm|bard|claude|fable|^gpt-(?!oss)|grok", re.I)
 
 
 CATALOGS = Path.home() / ".z0int/state/posture/catalogs.json"  # provider /models lists, refreshed by reprobe

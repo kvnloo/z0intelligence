@@ -43,8 +43,8 @@ def call(provider, model, prompt, timeout=180):
     if provider == "openrouter":
         body["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}, "allow_fallbacks": False}
     req = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {os.environ.get(env, 'none')}", "Content-Type": "application/json",
-                                          "User-Agent": "z0int-vllm-sr-eval/1"})
+                                 headers={"Content-Type": "application/json", "User-Agent": "z0int-vllm-sr-eval/1",
+                                          **({"Authorization": f"Bearer {os.environ[env]}"} if os.environ.get(env) else {})})
     t0 = time.time(); ttft = None; text = []; reasoning_chars = 0; usage = None
     with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
         for raw in r:

@@ -449,3 +449,22 @@ def test_no_balance_still_blocks_the_whole_account():
     st = {"events": [], "blocked": {}}
     fp.ingest(st, [_attempt_line("zai-glm-5.3-flash", 429, '{"code":"1113","message":"Insufficient balance or no resource package. Please recharge"}')], now)
     assert "zai" in st["blocked"] and fp.cooling("zai-glm-5.3-flash", st, now)
+
+
+def test_keyless_hosts_get_no_authorization_header(monkeypatch):
+    # 12-01: OVH answered 403 to "Bearer anonymous"; the same call with no Authorization header answers 200.
+    seen = {}
+
+    class R:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b'{"choices": []}'
+    monkeypatch.setattr(fp.urllib.request, "urlopen", lambda req, timeout=0: seen.update(h=dict(req.header_items())) or R())
+    monkeypatch.setattr(fp.json, "load", lambda r: {"choices": []})
+    fp.call(fp.OVH, fp.ANON, "gpt-oss-120b", {"messages": []})
+    assert "Authorization" not in seen["h"]
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    fp.call(fp.GROQ, "GROQ_API_KEY", "openai/gpt-oss-20b", {"messages": []})
+    assert seen["h"]["Authorization"] == "Bearer x"
+    assert fp.CLOSED.search("claude-opus-5-5") and not fp.CLOSED.search("gpt-oss:120b")
