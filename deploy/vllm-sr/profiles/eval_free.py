@@ -9,6 +9,7 @@ import argparse, json, os, ssl, threading, time, urllib.request
 from pathlib import Path
 
 from tasks import TASKS
+import sr_providers as sp
 
 HERE = Path(__file__).resolve().parent
 CTX = ssl.create_default_context()
@@ -17,34 +18,48 @@ BASES = {
     "cerebras": ("https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", 1.0),
     "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY", 2.0),
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", 4.0),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY", 7.0),
+    # default/t_62777d2b: the six free hosts. Gap = Boat's per-provider spacing (sr_providers.PROVIDERS); Vercel and Nous
+    # are credit-bearing, so call() refuses them unless a fresh catalog read listed the model at $0.
+    **{k: (v["base"], v["env"], v["gap"]) for k, v in sp.PROVIDERS.items()},
     # end-to-end through the deployed router's virtual models (no key; the router holds them)
     "router": (os.environ.get("VSR_URL", "http://10.43.216.55:8899/v1"), "VSR_KEY", 3.0),
 }
 MODELS = [
     "groq/openai/gpt-oss-120b", "groq/openai/gpt-oss-20b", "groq/qwen/qwen3.8-27b",
     "cerebras/gpt-oss-120b", "cerebras/qwen-3.8-27b",
-    "nvidia/deepseek-ai/deepseek-v4.1-flash", "nvidia/google/gemma-4-31b-it", "nvidia/minimaxai/minimax-m3.1-flash",
+    "nvidia/deepseek-ai/deepseek-v4.1-flash", "nvidia/minimaxai/minimax-m3.1-flash",
     "nvidia/moonshotai/kimi-k2.6", "nvidia/mistralai/mistral-large-4-1t-a52b", "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nvidia/nemotron-3-super-120b-a12b", "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/z-ai/glm-5.3-flash",
     "nvidia/stepfun-ai/step-5-preview",
-    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "openrouter/google/gemma-4-31b-it:free",
-    "openrouter/thinkingmachines/inkling:free", "openrouter/dots-studio/dots-3-note-preview:free",
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",     "openrouter/thinkingmachines/inkling:free", "openrouter/dots-studio/dots-3-note-preview:free",
     "openrouter/xingchen-agi/xing4.0-29b-a4b:free", "openrouter/nvidia/nemotron-3.5-super-vl:free",
-    "gemini/gemini-3.8-flash", "gemini/gemini-3.5-flash", "gemini/gemini-3.5-flash-lite", "gemini/gemini-3.1-pro-preview",
+    # $0 SKUs seen in the 2026-12-06 catalogs (more arrive through Boat's discovery, not this list)
+    "vercel/nvidia/nemotron-3.5-lightning-free", "vercel/recursive/flint-v1.1",
+    "nous/upstage/solar-mini-4-5:free", "opencode/deepseek-v4.1-flash-free",
 ]
+# Owner rule O19: no Google/Gemini model or key in sr:free evals. `gemma` rows were dropped with the Gemini ones.
 LOCK = threading.Lock()
 
 
 def call(provider, model, prompt, timeout=180):
     base, env, _ = BASES[provider]
+    if sp.GOOGLE.search(model) or sp.GOOGLE.search(provider):
+        raise PermissionError("Google/Gemini models are banned from sr:free evals (owner rule O19)")
+    if provider in sp.GUARDED and not sp.free_proven(provider, model):
+        raise PermissionError(f"{provider}/{model} has no fresh $0 catalog proof; refusing to spend credit")
+    base = sp.resolve_base(base)
+    if base is None:
+        raise PermissionError(f"{provider}: base URL needs CLOUDFLARE_ACCOUNT_ID")
+    key = sp.api_key(env)
     body = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": True,
             "max_tokens": 4096, "temperature": 0}
+    if provider in sp.GUARDED:
+        body["stream_options"] = {"include_usage": True}  # usage.cost arrives in the last chunk: the paid-call tripwire
     if provider == "openrouter":
         body["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}, "allow_fallbacks": False}
     req = urllib.request.Request(base + "/chat/completions", data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "User-Agent": "z0int-vllm-sr-eval/1",
-                                          **({"Authorization": f"Bearer {os.environ[env]}"} if os.environ.get(env) else {})})
+                                          **({"Authorization": f"Bearer {key}"} if key else {})})
     t0 = time.time(); ttft = None; text = []; reasoning_chars = 0; usage = None
     with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
         for raw in r:
@@ -67,6 +82,8 @@ def call(provider, model, prompt, timeout=180):
                     ttft = time.time() - t0
                 text.append(piece); reasoning_chars += len(rpiece)
     total = time.time() - t0
+    if provider in sp.GUARDED and sp.paid_usage({"usage": usage}):
+        raise PermissionError(f"{provider}/{model} billed usage.cost > 0; stopped")
     out = "".join(text)
     return {"ttft_s": ttft, "total_s": total, "text": out, "reasoning_chars": reasoning_chars, "usage": usage}
 

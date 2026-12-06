@@ -93,7 +93,7 @@ set it to the mbp node name).
 
 ## Boat pool sync
 
-Boat (boat-lane srfree cycles) live-evals free models on OpenRouter, Kilo and NVIDIA NIM and keeps the best in
+Boat (boat-lane srfree cycles) live-evals free models on OpenRouter, Kilo, NVIDIA NIM and (after the BOAT-SYNC.md patch) the six t_62777d2b providers and keeps the best in
 `~/.local/state/boat-lane/srfree/best.json`. `sync_boat_pool.py` turns that into router candidates:
 
 ```
@@ -112,6 +112,36 @@ python3 free_pool.py render && git diff config.yaml   # review; deploy through t
 - New backends carry a `boat_verified` pool row (chat eval, tool support unproven) until `free_pool.py reprobe` tool-probes them.
 - `boat_candidates.json` is read by `free_pool.candidates()`/`render()` when present; delete it to go back to the static list.
 - Tests use synthetic fixtures (`test_sync_boat_pool.py`); no Studio path is read in CI.
+
+## Every free provider (default/t_62777d2b)
+
+Six providers join OpenRouter, Kilo, NIM, Groq, SambaNova, OVH, LLM7, Cohere, Z.ai and SiliconFlow. None has a hand-kept
+model list: `free_pool.refresh_catalogs()` (run by `reprobe`, and by Boat's cycle) reads each provider's own model list and
+keeps only what is free, `discovered()` turns that into router candidates (`<prefix>-<slug>`), and the usual tool probe,
+pacing (`limits.json` accounts) and per-model 429 cooldowns apply. Filters and keys live in `profiles/sr_providers.py`.
+
+| Provider | Router prefix / Boat name | Key env (names only) | What counts as free | Seen 2026-12-06 |
+|---|---|---|---|---|
+| Vercel AI Gateway | `vercel-` / `vercel` | `VERCEL_AI_GW_KEY` (or `AI_GATEWAY_API_KEY`) | `type=language` and `pricing.input = pricing.output = 0`, no other non-zero price | 6 language rows at $0 (`nvidia/nemotron-3.5-lightning-free`, `recursive/flint-v1.1`, `reflection/beam-contributor`, `scaledown/toolcall`, 2 stealth); a $0 probe left the gateway balance unchanged |
+| Nous Portal | `nous-` / `nous` | `NOUS_API_KEY`, else Hermes' `nous` login (in memory, ~30 min) | `pricing.prompt = completion = 0`, no `billing_mode` (subscription rows are NOT free here) | 404 listed, 2 at $0 (`upstage/solar-mini-4-5:free`, `stealth/tinsel-alpha`); Step 3.7 Flash, Hy3, Solar Pro 4 are paid today |
+| Mistral Experiment | `mistral-` / `mistral` | `MISTRAL_API_KEY` | open-weight families (`mistral-small`, `codestral`, `devstral-small`, `ministral`, `pixtral`), chat-capable, `-latest` over dated twins | not read (no key) |
+| GitHub Models | `gh-` / `github` | `GITHUB_MODELS_TOKEN` | publishers meta, deepseek, mistral-ai, microsoft, cohere, qwen, ai21-labs, core42; text output | catalog endpoint answered a non-JSON stub: filter follows the documented schema, unverified live |
+| Cloudflare Workers AI | `cf-` / `cloudflare` | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | `@cf/...` Text Generation models; the account must stay on the Free plan (10,000 neurons/day) | not read (no account) |
+| OpenCode Zen | `zen-` / `opencode` | `OPENCODE_ZEN_API_KEY` | ids ending `-free` (Zen publishes no price) | 11 `-free` ids listed keyless; the vault key is expired (401) |
+
+Safeguards (owner rules O19):
+
+- **Vercel and Nous cannot spend credit.** `free_pool.call()`, `eval_free.call()` and `render()` refuse a Vercel/Nous model unless a
+  catalog read in the last 24 h listed it at $0 (`sr_providers.free_proven`); a response whose `usage.cost` is above 0 stops the call
+  (`paid`). A model that turns paid drops out of the catalog, so it drops out of the pool at the next refresh.
+- **No Google/Gemini**: `sr_providers.GOOGLE` filters every catalog, `eval_free` refuses such a model or provider, the Gemini eval
+  rows are gone, `sync_boat_pool` lists `gemini`/`google` as dead providers, and `no_google_guard.py` still gates `deploy.sh`.
+- **No Cerebras**: unchanged (`CREDIT = []`, dead provider in the sync).
+- No key value is read into a file, a log, a test or the config: keys are looked up by name at call time. `render()` writes the
+  Cloudflare account id into `config.yaml` (it is in the URL), so do not commit a config rendered on a box that has it set.
+
+`hermes sr providers` lists all of them with key presence (names only) and the guard each one has. Boat needs `boat_shim.py` plus
+`boat-sync.patch`: see [BOAT-SYNC.md](BOAT-SYNC.md).
 
 ## Spoken lane (<400 ms) and `broadcast()`
 

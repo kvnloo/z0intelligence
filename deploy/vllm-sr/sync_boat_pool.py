@@ -8,7 +8,9 @@
 Boat (boat-lane srfree cycles) live-evals free models and keeps the best in best.json:
   {"at", "cycle", "size", "pool": ["<provider>/<model id>", ...],
    "rows": {"<provider>/<model id>": {"quality_hard", "reliability", "total_p50", "cycle"}}}
-Providers it covers: openrouter, kilo, nvidia (NIM). The router names backends `or-`, `kilo-`, `nim-` + slug.
+Providers it covers: openrouter, kilo, nvidia (NIM), groq, samba, ovh, llm7, cohere, zai, siliconflow and (t_62777d2b)
+vercel, nous, mistral, github, cloudflare, opencode. The router names backends `or-`, `kilo-`, `nim-`, `vercel-`, `nous-`,
+`mistral-`, `gh-`, `cf-`, `zen-` + slug. Vercel and Nous rows must carry `price_zero: true` (see BOAT-SYNC.md).
 
 Policy (deterministic: same best.json + same committed files = same plan; nothing here reads the cluster or the network):
 - Boat is authoritative for the providers it evaluates. A candidate on one of those providers that is not in Boat's
@@ -56,8 +58,15 @@ PROVIDERS = {
     "cohere": ("cohere", fp.COHERE, "COHERE_API_KEY"),
     "zai": ("zai", fp.ZAI, "ZAI_API_KEY"),
     "siliconflow": ("sf", fp.SF, "SILICONFLOW_API_KEY"),
+    # default/t_62777d2b: every free host Boat can hill-climb; names match sr_providers.PROVIDERS (Boat provider == key).
+    **{k: (v["prefix"], v["base"], v["env"]) for k, v in fp.sp.PROVIDERS.items()},
 }
-DEAD_PROVIDERS = {"cerebras": "Cerebras answered 402 (credit used up); free_pool.CREDIT is empty until a top-up"}
+DEAD_PROVIDERS = {"cerebras": "Cerebras answered 402 (credit used up); free_pool.CREDIT is empty until a top-up",
+                  "gemini": "Google/Gemini is banned from the router (owner rule O19; Gemini only via the agy CLI)",
+                  "google": "Google/Gemini is banned from the router (owner rule O19; Gemini only via the agy CLI)"}
+# Credit-bearing hosts: Boat must have seen the model zero-priced in that cycle's catalog (row.price_zero), else the
+# router could spend the $5 gateway credit / Nous credits on a model that quietly became paid.
+NEEDS_ZERO_PROOF = set(fp.sp.GUARDED)
 META_ROUTER = re.compile(r"^(openrouter/(free|auto)$|kilo-auto/)")
 GENERIC_SLUGS = {"free", "auto"}
 DEFAULT_CTX = 131072  # unverified window for a model the router has no card for; a too-long prompt 413s and falls over
@@ -113,7 +122,7 @@ def reconcile(best, cands=None, pool=None, *, min_quality=MIN_QUALITY, min_relia
         row = best["rows"].get(entry) or {}
         e = {"boat": entry, "provider": prov, "model": mid, "status": "excluded", "reason": None, "name": None,
              "quality_hard": row.get("quality_hard"), "reliability": row.get("reliability"),
-             "total_p50": row.get("total_p50"), "_idx": idx}
+             "total_p50": row.get("total_p50"), "ttft_p50": row.get("ttft_p50"), "_idx": idx}
         entries.append(e)
         if prov in DEAD_PROVIDERS:
             e["reason"] = f"dead provider: {DEAD_PROVIDERS[prov]}"
@@ -136,6 +145,8 @@ def reconcile(best, cands=None, pool=None, *, min_quality=MIN_QUALITY, min_relia
             e["reason"] = f"reliability {row['reliability']} < {min_reliability}"
         elif row["total_p50"] > fp.SLOW_S:
             e["reason"] = f"p50 {row['total_p50']}s > {fp.SLOW_S}s (stalls every cascade behind it)"
+        elif prov in NEEDS_ZERO_PROOF and row.get("price_zero") is not True:
+            e["reason"] = f"no $0 proof: {prov} spends credit, and Boat's row lacks price_zero=true from that cycle's catalog"
         if e["reason"]:
             continue
         pfx, base, env = PROVIDERS[prov]
@@ -152,7 +163,8 @@ def reconcile(best, cands=None, pool=None, *, min_quality=MIN_QUALITY, min_relia
         e.update(status="new", name=name, candidate=[name, base, env, mid, twin[4] if twin else default_ctx])
 
     # Boat rank: best eval first, then reliability, then fastest, then Boat's own order. Over the cap, the tail goes.
-    ok = sorted((e for e in entries if e["name"]), key=lambda e: (-e["quality_hard"], -e["reliability"], e["total_p50"], e["_idx"]))
+    ok = sorted((e for e in entries if e["name"]), key=lambda e: (-e["quality_hard"], -e["reliability"], e["ttft_p50"] if e["ttft_p50"] is not None else e["total_p50"],
+                                                          e["total_p50"], e["_idx"]))
     over = ok[budget:]
     for e in over:
         e.update(status="excluded", reason=f"over the router's {fp.MAX_REFS}-modelRefs cap (budget {budget} + local fallback)")
@@ -184,6 +196,8 @@ def reconcile(best, cands=None, pool=None, *, min_quality=MIN_QUALITY, min_relia
         prev = pool.get(e["name"], {})
         evidence = {"cycle": best["cycle"], "at": best["at"], "boat_model": e["boat"], "quality_hard": e["quality_hard"],
                     "reliability": e["reliability"], "total_p50": e["total_p50"]}
+        if e["provider"] in NEEDS_ZERO_PROOF:
+            evidence["price_zero"] = True
         if fp.alive(prev) and not prev.get("boat_verified"):
             rows[e["name"]] = {**prev, "boat": evidence}  # a real tool probe is stronger evidence: keep it
         else:
@@ -200,6 +214,8 @@ def reconcile(best, cands=None, pool=None, *, min_quality=MIN_QUALITY, min_relia
               "only_in_best": sorted(set(best["pool"]) - set(router_pool))}
     for e in entries:
         e.pop("_idx")
+        if e.get("ttft_p50") is None:
+            e.pop("ttft_p50", None)
         if e["name"] and e["status"] != "excluded":
             b = fp.bucket(e["name"])
             e["bucket"], e["rpm_cap"] = b, fp.limits(b).get("req", {}).get(fp.MIN)
@@ -223,16 +239,23 @@ def apply_to_pool(plan, pool_doc):
     return {**pool_doc, "rows": [rows[n] for n in order]}
 
 
-def validate_config(cfg, text, max_refs=fp.MAX_REFS, known_envs=None):
-    """Problems in a rendered router config (empty = valid)."""
+def validate_config(cfg, text, max_refs=fp.MAX_REFS, known_envs=None, proof=None):
+    """Problems in a rendered router config (empty = valid). *proof(provider, model)*: $0 proof for credit-bearing hosts."""
     bad = []
     models = cfg["providers"]["models"]
     names = [m["name"] for m in models]
     if len(set(names)) != len(names):
         bad.append("duplicate provider model names")
-    envs = known_envs if known_envs is not None else {c[2] for c in fp.CANDIDATES if c[2]} | {"FREE_ANON_API_KEY"} | {c[2] for c in fp.CREDIT}
+    envs = known_envs if known_envs is not None else ({c[2] for c in fp.CANDIDATES if c[2]} | {"FREE_ANON_API_KEY"}
+                                                      | {c[2] for c in fp.CREDIT} | {v[2] for v in PROVIDERS.values() if v[2]})
+    proof = proof or (lambda prov, mid: fp.sp.free_proven(prov, mid, fp.CATALOGS))
     for m in models:
         for b in m["backend_refs"]:
+            prov = fp.sp.provider_of_base(b["base_url"])
+            if prov in fp.sp.GUARDED and not proof(prov, m["provider_model_id"]):
+                bad.append(f"{m['name']}: {prov} backend without a $0 proof")
+            if "{CLOUDFLARE_ACCOUNT_ID}" in b["base_url"]:
+                bad.append(f"{m['name']}: unresolved Cloudflare account id in base_url")
             if b.get("api_key_env") not in envs:
                 bad.append(f"{m['name']}: unknown key env {b.get('api_key_env')}")
             if "cerebras" in b["base_url"] and not any(c[0] == m["name"] for c in fp.CREDIT):
@@ -250,6 +273,14 @@ def validate_config(cfg, text, max_refs=fp.MAX_REFS, known_envs=None):
     return bad
 
 
+def zero_proof(plan):
+    """proof(provider, model) trusting exactly the credit-bearing models Boat's rows marked price_zero, plus any fresh
+    catalog read on this machine."""
+    boat = {(PROVIDERS[e["provider"]][1], e["model"]) for e in plan["entries"]
+            if e["status"] != "excluded" and e["provider"] in NEEDS_ZERO_PROOF}
+    return lambda prov, mid: (fp.sp.PROVIDERS[prov]["base"], mid) in boat or fp.sp.free_proven(prov, mid, fp.CATALOGS)
+
+
 def render_candidate(plan, out_dir):
     """Render the router config the plan would produce into *out_dir*; returns (cfg, text, ref counts)."""
     import io
@@ -260,7 +291,7 @@ def render_candidate(plan, out_dir):
     cands = fp.CANDIDATES + [tuple(c) for c in plan["boat_candidates"]["extra"]]
     out = Path(out_dir) / "config.yaml"
     with contextlib.redirect_stdout(io.StringIO()):
-        fp.render(exclude=plan["boat_candidates"]["exclude"], out=out, pool=pool, cands=cands)
+        fp.render(exclude=plan["boat_candidates"]["exclude"], out=out, pool=pool, cands=cands, proof=zero_proof(plan))
     text = out.read_text()
     return yaml.safe_load(text), text, pool_doc
 
@@ -288,7 +319,7 @@ def run(args):
     out_dir.mkdir(parents=True, exist_ok=True)
     import yaml
     cfg, text, pool_doc = render_candidate(plan, out_dir)
-    plan["validation"] = validate_config(cfg, text)
+    plan["validation"] = validate_config(cfg, text, proof=zero_proof(plan))
     plan["config_diff"] = diff(cfg, yaml.safe_load((HERE / "config.yaml").read_text()))
     plan["cascade_refs"] = {d["name"]: len(d["modelRefs"]) for d in cfg["routing"]["decisions"]}
     plan["pool_rows"] = {k: plan["pool_rows"][k] for k in sorted(plan["pool_rows"])}
