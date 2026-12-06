@@ -245,6 +245,15 @@ def _cascade(name, refs, priority=100, signal=None):
 # that bucket's models) times its eval score for the task. Below QUALITY_FLOOR, or with no published limit, it is
 # fallback-only (weight 0): unproven models never take first traffic, and unknown limits are never pushed.
 QUALITY_FLOOR = 0.7
+# vllm-sr/turbo is the low-latency lane (target < 0.4s first byte). First-draw traffic goes only to fast
+# backends (tool_s <= TURBO_FAST_TARGET_S when any exist, else within TURBO_BAND_MULT x fastest up to
+# TURBO_FAST_MAX_S, and never a backend whose Boat p50 exceeds TURBO_P50_MAX_S). Missing local eval rows
+# (profiles/results.jsonl is untracked) must never zero out fast tool-verified hosts; explicit low eval or
+# Boat scores still disqualify a backend from first draw.
+TURBO_FAST_TARGET_S = 0.45
+TURBO_FAST_MAX_S = 1.0
+TURBO_P50_MAX_S = 2.0
+TURBO_BAND_MULT = 1.5
 # Groq's Cloudflare front answers 403 (1010) to some client User-Agents (Python-urllib); the router forwards the
 # client's, so pin our own on every backend.
 UA = {"User-Agent": "vllm-sr-free/1"}
@@ -270,6 +279,89 @@ def weigh(refs, quality, scored=lambda m: False):
         w = round(rpm[m] / per_bucket[bucket(m)] * q[m], 3) if m in first else 0
         out.append({**r, "weight": w} if w else dict(r))
     return out
+
+
+def _boat_quality(row):
+    """Boat live eval score (quality_hard * reliability) on the same 0..1 scale as eval_scores(), or None."""
+    b = (row or {}).get("boat") or {}
+    if b.get("quality_hard") is None or b.get("reliability") is None:
+        return None
+    try:
+        return float(b["quality_hard"]) * float(b["reliability"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _turbo_sort_key(row):
+    """Fallback ordering for vllm-sr/turbo: fast tool-verified backends first, then Boat-verified, then unmeasured.
+    A backend whose Boat p50 exceeds TURBO_P50_MAX_S sorts by max(tool_s, p50) so slow completions never lead."""
+    p50 = float(((row or {}).get("boat") or {}).get("total_p50") or 0)
+    if (row or {}).get("tool_call") and float(row.get("tool_s") or 0) > 0:
+        ts = float(row["tool_s"])
+        return (0, ts if p50 <= TURBO_P50_MAX_S else max(ts, p50))
+    if (row or {}).get("boat_verified"):
+        lat = p50 or float(row.get("tool_s") or 0)
+        if lat > 0:
+            return (1, lat)
+    return (2, 1e9)
+
+
+def _turbo_quality(model, pool, ids, ev):
+    """Quality multiplier for vllm-sr/turbo: enforce QUALITY_FLOOR when eval or Boat evidence exists,
+    else 1.0 so missing local profiles/results.jsonl never zeroes out fast tool-verified backends."""
+    v = ev.get(ids.get(model, ""))
+    if v:
+        q = (v["quality_hard"] or 0) * v["reliability"]
+        return q if q >= QUALITY_FLOOR else 0.0
+    bq = _boat_quality(pool.get(model))
+    if bq is not None:
+        return bq if bq >= QUALITY_FLOOR else 0.0
+    return 1.0
+
+
+def turbo_weigh(refs, pool, ids, ev):
+    """Latency-first weights for vllm-sr/turbo (free-fastest).
+
+    Tier 1: tool-verified backends within TURBO_FAST_TARGET_S (and Boat p50 <= TURBO_P50_MAX_S).
+    Tier 2: if Tier 1 is empty, tool-verified backends <= TURBO_FAST_MAX_S within TURBO_BAND_MULT x fastest
+            (still respecting TURBO_P50_MAX_S).
+    Tier 3: if every fast backend is capped/excluded, the fastest remaining tool- or Boat-verified backends
+            within TURBO_BAND_MULT x fastest so turbo never renders all-zero weights.
+    """
+    eligible = {}
+    for r in refs:
+        m = r["model"]
+        if m not in ids or not limits(bucket(m)).get("req", {}).get(MIN):
+            continue
+        row = pool.get(m) or {}
+        q = _turbo_quality(m, pool, ids, ev)
+        if q <= 0:
+            continue
+        if row.get("tool_call") and float(row.get("tool_s") or 0) > 0:
+            lat = float(row["tool_s"])
+            p50 = float((row.get("boat") or {}).get("total_p50") or 0)
+            eligible[m] = (True, lat, p50, q)
+        elif row.get("boat_verified"):
+            p50 = float((row.get("boat") or {}).get("total_p50") or row.get("tool_s") or 0)
+            if p50 > 0:
+                eligible[m] = (False, p50, p50, q)
+
+    fast_ok = {m: v for m, v in eligible.items() if v[0] and v[2] <= TURBO_P50_MAX_S}
+    tier = {m: v for m, v in fast_ok.items() if v[1] <= TURBO_FAST_TARGET_S}
+    if not tier:
+        under_max = {m: v for m, v in fast_ok.items() if v[1] <= TURBO_FAST_MAX_S}
+        if under_max:
+            f = min(v[1] for v in under_max.values())
+            tier = {m: v for m, v in under_max.items() if v[1] <= f * TURBO_BAND_MULT}
+    if not tier:
+        rem = {m: v for m, v in eligible.items() if v[0]} or eligible
+        if rem:
+            f = min(v[1] for v in rem.values())
+            tier = {m: v for m, v in rem.items() if v[1] <= f * TURBO_BAND_MULT}
+
+    fastest = min((v[1] for v in tier.values()), default=1.0)
+    scores = {m: ((fastest / v[1]) ** 2) * v[3] for m, v in tier.items()}
+    return weigh(refs, lambda m: scores.get(m, 0.0), scored=lambda m: m in scores)
 
 
 # Task signals for vllm-sr/free: the last user message picks the family's eval-ranked decision. Plain substring
@@ -551,8 +643,8 @@ def render(exclude=(), out=HERE / "config.yaml", pool=None, cands=None, proof=No
         ctx = claimed if ok == SIZES[-1] or ctx_open(pool[name]) else (max(ok, 4000) if pool[name].get("tool_call") else SMALL_CAP)
         cards.append({"name": name, "context_window_size": ctx})
         refs.append({"model": name, "use_reasoning": False})
-    # turbo = same pool, fastest measured tool turn first (unmeasured last).
-    speed = sorted(refs, key=lambda r: pool[r["model"]]["tool_s"] if pool[r["model"]].get("tool_call") else 1e9)
+    # turbo = same pool, fastest measured tool turn first (slow Boat p50s demoted, unmeasured last).
+    speed = sorted(refs, key=lambda r: _turbo_sort_key(pool.get(r["model"])))
     credit = []
     for name, base, env, model, ctx in CREDIT:
         models.append({"name": name, "provider_model_id": model, "backend_refs": [
@@ -586,13 +678,14 @@ def render(exclude=(), out=HERE / "config.yaml", pool=None, cands=None, proof=No
             v = ev.get(ids.get(model, ""))
             if v:
                 return (v["family_acc"].get(f, 0) if f != "quality" else (v["quality_hard"] or 0)) * v["reliability"]
-            return cap_quality(ids.get(model, ""), cap)  # no task eval: real score x confidence (0 = fallback-only)
+            bq = _boat_quality(pool.get(model))
+            if bq is not None:
+                return bq
+            return cap_quality(ids.get(model, ""), cap)  # no task/Boat eval: real score x confidence (0 = fallback-only)
         return q
-    scored = lambda m: ids.get(m, "") in cap
+    scored = lambda m: ids.get(m, "") not in ev and _boat_quality(pool.get(m)) is None and ids.get(m, "") in cap
     task = {f: weigh(rs, qual(f), scored) + local for f, rs in task.items()}
-    fastest = min((pool[m]["tool_s"] for m in ids if pool[m].get("tool_call")), default=1)
-    speed = weigh(speed, lambda m: min(1.0, fastest / pool[m]["tool_s"]) * 2 * qual("quality")(m)
-                  if m in ids and pool[m].get("tool_call") else 0, scored) + local
+    speed = turbo_weigh(speed, pool, ids, ev) + local
     # Owner 11-15: an endpoint per free model, so callers can ask for x lanes on y models (plan_lanes).
     # vllm-sr/m/<model>: that model on any host serving it, first host drawn by bucket capacity, falling over only to
     # its other hosts. vllm-sr/b/<backend>: that one host, no fallback, for evals and A/B arms that must not be scored

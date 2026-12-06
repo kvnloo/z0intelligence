@@ -527,3 +527,84 @@ def test_broadcast_sends_one_prompt_to_every_model_at_once():
         assert rows["t-gone"].get("gone") and rows["t-cool"]["status"] == "cooling"
     finally:
         srv.shutdown()
+
+
+def _turbo_refs(cfg):
+    return [r for r in cfg["recipes"] if r["name"] == "turbo"][0]["routing"]["decisions"][0]["modelRefs"]
+
+
+def test_turbo_weights_prioritize_fast_backends_without_local_eval_file(tmp_path, monkeypatch):
+    # 12-06 regression: without untracked profiles/results.jsonl on Studio/mbp, qual("quality") returned 0 for
+    # sub-400ms Groq hosts and turbo first-drew nim-step-5-preview (2.5s tool / 6.34s Boat p50 -> 10-18s live TTFT).
+    import yaml
+    monkeypatch.setattr(fp, "eval_scores", lambda: {})
+    seed = {r["name"]: dict(r) for r in json.loads((fp.HERE / "pool.json").read_text())["rows"]}
+    seed["nim-step-5-preview"]["boat"] = {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 6.34}
+    seed["or-nemotron-3.5-super-vl"]["boat"] = {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 2.46}
+    seed["nim-nemotron-3-ultra"]["boat"] = {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 7.66}
+    out = tmp_path / "c.yaml"
+    fp.render(out=out, pool=seed)
+    cfg = yaml.safe_load(out.read_text())
+
+    turbo = {r["model"]: r.get("weight", 0) for r in _turbo_refs(cfg)}
+    first_draw = {m for m, w in turbo.items() if w > 0}
+    assert first_draw == {"groq-qwen3.8-27b", "groq-gpt-oss-120b", "groq-gpt-oss-20b"}
+    assert turbo["groq-qwen3.8-27b"] > turbo["groq-gpt-oss-120b"] > turbo["groq-gpt-oss-20b"] > 0
+    assert turbo["nim-step-5-preview"] == 0 and turbo["or-nemotron-3.5-super-vl"] == 0
+    assert turbo["cohere-command-a-plus"] == 0
+
+    # Boat eval rows also give free-quality real spread instead of collapsing onto HERMES_INDEX-only models.
+    fq = {r["model"]: r.get("weight", 0) for d in cfg["routing"]["decisions"]
+          if d["name"] == "free-quality" for r in d["modelRefs"]}
+    assert fq["nim-step-5-preview"] > 0 and fq["nim-nemotron-3-ultra"] > 0 and fq["or-nemotron-3.5-super-vl"] > 0
+
+
+def test_turbo_excludes_fast_backend_with_poor_quality_or_slow_boat_p50(tmp_path, monkeypatch):
+    import yaml
+    monkeypatch.setattr(fp, "eval_scores", lambda: {
+        "gpt-oss-20b": {"quality_hard": 0.5, "reliability": 1.0, "family_acc": {}},
+    })
+    seed = {r["name"]: dict(r) for r in json.loads((fp.HERE / "pool.json").read_text())["rows"]}
+    # Fast tool probe, but Boat proved low quality or slow full completion: must not take turbo first draw.
+    seed["groq-qwen3.8-27b"]["boat"] = {"quality_hard": 0.4, "reliability": 1.0, "total_p50": 0.9}
+    seed["groq-gpt-oss-120b"]["boat"] = {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 3.5}
+    seed["nim-step-5-preview"]["boat"] = {"quality_hard": 0.4, "reliability": 1.0, "total_p50": 6.34}
+    out = tmp_path / "c.yaml"
+    fp.render(out=out, pool=seed)
+    cfg = yaml.safe_load(out.read_text())
+
+    turbo_refs = _turbo_refs(cfg)
+    turbo = {r["model"]: r.get("weight", 0) for r in turbo_refs}
+    assert turbo["groq-qwen3.8-27b"] == 0    # Boat quality < QUALITY_FLOOR
+    assert turbo["groq-gpt-oss-20b"] == 0    # eval_scores quality < QUALITY_FLOOR
+    assert turbo["groq-gpt-oss-120b"] == 0   # Boat p50 > TURBO_P50_MAX_S
+    # Tier 2 takes over cleanly with <= 1.0s backends instead of leaving turbo empty.
+    assert turbo["cohere-command-a-plus"] > 0 and turbo["nim-step-5-preview"] == 0
+    order = [r["model"] for r in turbo_refs]
+    assert order.index("cohere-command-a-plus") < order.index("groq-gpt-oss-120b")  # slow Boat p50 demoted
+
+    # Explicit poor Boat score also overrides HERMES_INDEX fallback on free-quality.
+    fq = {r["model"]: r.get("weight", 0) for d in cfg["routing"]["decisions"]
+          if d["name"] == "free-quality" for r in d["modelRefs"]}
+    assert fq["nim-step-5-preview"] == 0
+
+
+def test_turbo_falls_back_through_tiers_when_fast_backends_are_excluded(tmp_path, monkeypatch):
+    import yaml
+    monkeypatch.setattr(fp, "eval_scores", lambda: {})
+    # Exclude Tier 1 (<= 0.45s): Tier 2 picks the fastest <= 1.0s backends within 1.5x of fastest.
+    out2 = tmp_path / "t2.yaml"
+    fp.render(exclude={"groq-qwen3.8-27b", "groq-gpt-oss-120b", "groq-gpt-oss-20b"}, out=out2)
+    t2 = {r["model"]: r.get("weight", 0) for r in _turbo_refs(yaml.safe_load(out2.read_text()))}
+    assert t2["cohere-command-a-plus"] > t2["cohere-north-mini-code"] > 0
+    assert t2["nim-step-5-preview"] == 0
+
+    # Exclude Tier 1 + Tier 2 (all <= 1.0s): Tier 3 still weights the fastest remaining backends, never empty.
+    seed = {r["name"]: dict(r) for r in json.loads((fp.HERE / "pool.json").read_text())["rows"]}
+    fast_names = {n for n, r in seed.items() if r.get("tool_call") and r.get("tool_s", 99) <= fp.TURBO_FAST_MAX_S}
+    out3 = tmp_path / "t3.yaml"
+    fp.render(exclude=fast_names, out=out3)
+    t3 = {r["model"]: r.get("weight", 0) for r in _turbo_refs(yaml.safe_load(out3.read_text()))}
+    assert any(w > 0 for w in t3.values())
+    assert t3["nim-laguna-xs-2.1"] > 0 and t3["nim-step-5-preview"] == 0
+
