@@ -227,7 +227,9 @@ QUALITY_FLOOR = 0.7
 UA = {"User-Agent": "vllm-sr-free/1"}
 # Last resort when every hosted free backend is out (owner 11-05: "work regardless of whats available… even local
 # small models"): the z0 farm llama.cpp router on groot. Fallback-only, 8K context, swaps models (models-max 1).
-LOCAL = [("local-qwen3-8b", "http://100.113.138.100:11530/v1", None, "qwen3-8b-q4km", 8192)]
+# groot no longer answers (12-06): point VLLM_SR_LOCAL_URL at a live llama.cpp, or set it empty to render without the fallback.
+_LOCAL_URL = os.environ.get("VLLM_SR_LOCAL_URL", "http://100.113.138.100:11530/v1")
+LOCAL = [("local-qwen3-8b", _LOCAL_URL, None, "qwen3-8b-q4km", 8192)] if _LOCAL_URL else []
 
 
 def weigh(refs, quality, scored=lambda m: False):
@@ -387,8 +389,20 @@ def scout():
     print(f"scout: {len(new)} new providers queued; report {out / 'REPORT.md'}")
 
 
+BOAT = HERE / "boat_candidates.json"  # written by sync_boat_pool.py --apply: {"extra": [[name, base, env, model, ctx]], "exclude": [name]}
+
+
+def boat():
+    """Boat-verified extras and the backends sync_boat_pool.py dropped to stay under MAX_REFS; absent file = no change."""
+    d = _json_file(BOAT)
+    ok = lambda c: isinstance(c, list) and len(c) == 5
+    return {"extra": [tuple(c) for c in d.get("extra", []) if ok(c)], "exclude": [x for x in d.get("exclude", []) if isinstance(x, str)]}
+
+
 def candidates():
-    return CANDIDATES + discovered()
+    base = CANDIDATES + boat()["extra"]
+    hosted = {(c[1], c[3]) for c in base}
+    return base + [c for c in discovered() if (c[1], c[3]) not in hosted]
 
 
 def pool_rows():
@@ -432,16 +446,21 @@ def reprobe(st, now, cands=None):
 
 
 def alive(row):
-    """Probe row -> deployable: passed the tool probe in time, or failed only on a real rate limit."""
+    """Probe row -> deployable: passed the tool probe in time, or failed only on a real rate limit.
+    A boat_verified row (sync_boat_pool.py) passed Boat's live chat eval instead; its tool support is unproven."""
+    if row.get("boat_verified"):
+        return (row.get("boat") or {}).get("total_p50", 0) <= SLOW_S
     if row.get("tool_call"):
         return row.get("tool_s", 0) <= SLOW_S
     return row.get("tool_status") in TRANSIENT and not DEAD_429.search(str(row.get("error", "")))
 
 
-def render(exclude=(), out=HERE / "config.yaml"):
-    """Write the router config. *exclude*: backends `pace` found out of quota until their reset."""
-    pool = pool_rows()
-    live = [c for c in candidates() if alive(pool.get(c[0], {}))]
+def render(exclude=(), out=HERE / "config.yaml", pool=None, cands=None):
+    """Write the router config. *exclude*: backends `pace` found out of quota until their reset.
+    *pool* / *cands*: rows and candidate tuples to render instead of the committed ones (sync_boat_pool dry runs)."""
+    pool = pool_rows() if pool is None else pool
+    exclude = set(exclude) | set(boat()["exclude"] if cands is None else ())
+    live = [c for c in (candidates() if cands is None else cands) if alive(pool.get(c[0], {}))]
     live = [c for c in live if c[0] not in exclude] or live  # every backend capped: keep the pool, never render empty
     bare = lambda c: c[3].split("/")[-1].removesuffix(":free")
     cap = capability()
@@ -835,9 +854,48 @@ def pace():
 # so the router, its limits and its clients live in one place.
 import re as _re
 from concurrent.futures import ThreadPoolExecutor as _TPE
-# The stable NodePort URL on groot's tailnet IP (deploy.sh); the old ClusterIP died with cluster 1.
-ROUTER_BASE = os.environ.get("VLLM_SR_URL", "http://100.113.138.100:30899/v1")
+# The live router is the mbp k3s NodePort (live :30899; shadow :30898). groot (100.113.138.100) no longer
+# answers (checked 12-06). Override with VLLM_SR_URL (then ROUTER_BASE); a trailing /v1 or
+# /chat/completions is accepted and normalized away.
+DEFAULT_ROUTER = "http://100.78.215.21:30899"
+
+
+def normalize_router_base(url):
+    """'host:30899', 'http://host:30899/', '.../v1' and '.../v1/chat/completions' -> 'http://host:30899/v1'."""
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        raise ValueError("empty router URL")
+    if "://" not in url:
+        url = "http://" + url
+    for tail in ("/chat/completions", "/v1"):
+        if url.endswith(tail):
+            url = url[:-len(tail)].rstrip("/")
+    return url + "/v1"
+
+
+def router_base(env=None):
+    """Router base URL ending in /v1: VLLM_SR_URL, else ROUTER_BASE, else the mbp live NodePort."""
+    env = os.environ if env is None else env
+    pick = lambda k: (env.get(k) or "").strip()
+    return normalize_router_base(pick("VLLM_SR_URL") or pick("ROUTER_BASE") or DEFAULT_ROUTER)
+
+
+ROUTER_BASE = router_base()
 ROUTER = ROUTER_BASE + "/chat/completions"
+
+
+def router_check(base=None, timeout=5):
+    """GET {base}/models: {ok, base, models, error}. The error names the URL and the env vars that change it."""
+    base = base or ROUTER_BASE
+    try:
+        req = urllib.request.Request(base + "/models", headers={"User-Agent": "vllm-sr-free-pool/1"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            ids = [m.get("id") for m in json.load(r).get("data", [])]
+        return {"ok": True, "base": base, "models": len(ids), "has_free": "vllm-sr/free" in ids, "error": None}
+    except Exception as e:  # refused, timeout, DNS, TLS, bad JSON, HTTP error
+        return {"ok": False, "base": base, "models": 0, "has_free": False,
+                "error": f"router {base} unreachable ({type(e).__name__}: {str(e)[:120]}); "
+                         f"set VLLM_SR_URL (or ROUTER_BASE) to a live router, e.g. {DEFAULT_ROUTER}"}
 # Strong, diverse families first; each provider bucket appears at most twice.
 # Deployed backends only (semantic-router-config); see deployed(). Order: strong, diverse families first.
 REASONERS = ["nim-nemotron-3-ultra", "groq-gpt-oss-120b", "or-dots-3-note", "nim-step-5-preview",
@@ -882,8 +940,9 @@ def ask(model, prompt, system=None, max_tokens=8000, timeout=300):
             d = json.loads(r.read())
     except urllib.error.HTTPError as e:
         return {"model": model, "ok": False, "error": f"http {e.code}", "secs": round(time.time() - t0, 1)}
-    except Exception as e:  # timeouts, resets
-        return {"model": model, "ok": False, "error": type(e).__name__, "secs": round(time.time() - t0, 1)}
+    except Exception as e:  # timeouts, resets, refused: say which router, so a dead URL is not read as a dead model
+        return {"model": model, "ok": False, "error": type(e).__name__, "secs": round(time.time() - t0, 1),
+                "detail": f"router {ROUTER_BASE} unreachable or timed out; set VLLM_SR_URL" if isinstance(e, OSError) else None}
     msg = (d.get("choices") or [{}])[0].get("message") or {}
     text = msg.get("content") or ""
     j = _json(text) or _json(msg.get("reasoning_content") or "")
@@ -894,7 +953,7 @@ def ask(model, prompt, system=None, max_tokens=8000, timeout=300):
 
 
 # ---- inventory + lane plans: "give me x lanes on y models" from what the endpoint can serve right now ----
-DECISION_URL = "http://127.0.0.1:11532/v1"  # sr:decision (d1 shim on groot), outside the router
+DECISION_URL = os.environ.get("VLLM_SR_DECISION_URL", "http://127.0.0.1:11532/v1")  # sr:decision (d1 shim), outside the router
 
 
 def model_quality():
@@ -1152,6 +1211,10 @@ if __name__ == "__main__":
                 print(f"{o['backend']:<28} {o['score'] if o['score'] is not None else '-':<8} {o['source'] or '-'}")
     elif sys.argv[1:] == ["render"]:
         render()
+    elif sys.argv[1:2] == ["router"]:  # free_pool.py router: is the router reachable? exit 1 with a diagnosis when not
+        r = router_check()
+        print(json.dumps(r))
+        sys.exit(0 if r["ok"] else 1)
     elif sys.argv[1:2] == ["inventory"]:  # free_pool.py inventory: every endpoint by workflow + live headroom
         print(json.dumps(inventory(), indent=1))
     elif sys.argv[1:2] == ["limits"]:  # free_pool.py limits: per-backend caps and what is left now (window: left/cap)

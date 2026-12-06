@@ -13,6 +13,7 @@ Main agent turns stay on the session's frontier model.
 | `deploy.sh` | Idempotent deploy to local k3s, namespace `vllm-sr`. Fetches and patches the chart once, gets keys through `dsh-env-exec`, and gates on the Deployment rollout |
 | `free_pool.py` | The free pool, all in one file: `probe` (which backends work, how big a prompt) -> `pool.json`; `render` -> `config.yaml`; `pace` (free-pace.timer, every minute) tracks rate limits from router traffic and pulls capped backends |
 | `limits.json` | The one rate-limit table: per-model rows (Groq) and per-account buckets (OpenRouter, Kilo, NIM) |
+| `sync_boat_pool.py` | Reconciles Boat's verified pool (`srfree/best.json`) with the candidate pool: dry-run diff, rendered + validated candidate config, `--apply` writes repo files only |
 | `bench_fanout.py` | Runs N small tasks through the router, first serially, then at concurrency C |
 
 ## Backend pool (probed 2026-11-01)
@@ -64,7 +65,7 @@ the pool; rate-limited ones stay in. Re-run probe + render + `deploy.sh` to refr
 
 ## Endpoints by workflow (2026-11-15)
 
-One router, base URL `http://100.113.138.100:30899/v1` (groot tailnet NodePort). `free_pool.py inventory` prints all of
+One router, base URL `http://100.78.215.21:30899/v1` (mbp k3s NodePort; shadow `:30898`; groot no longer answers). `free_pool.py inventory` prints all of
 this live, with per-model rpm headroom from free-pace's counts; nothing below is probed.
 
 | Workflow | Endpoint | Behaviour | Typical caller |
@@ -80,3 +81,53 @@ this live, with per-model rpm headroom from free-pace's counts; nothing below is
 Lane plans: `free_pool.py lanes <x> [--models y] [--family f] [--pinned]` picks the y best models (by family eval)
 that have headroom now and splits x lanes across them in proportion to headroom. Each lane gets an endpoint and an
 `rpm_budget`; the plan warns when lanes would get under 1 request/min. `--pinned` hands out `b/` hosts instead of `m/`.
+
+## Router URL (2026-12-06)
+
+Every script and the `sr` plugin resolve the router the same way: `VLLM_SR_URL`, then `ROUTER_BASE` (plugin: `VLLM_SR_BASE` first),
+then `http://100.78.215.21:30899` (mbp live). A trailing `/v1` or `/v1/chat/completions` is accepted. `free_pool.py router` checks it
+and exits 1 with the URL and the env var to change when it is unreachable. `bench_fanout.py` also honours `VSR_URL`.
+Other host knobs: `VLLM_SR_LOCAL_URL` (the llama.cpp fallback, still defaulting to the old groot address; set it empty to render
+without the fallback), `VLLM_SR_DECISION_URL`, and `VLLM_SR_NODE` for `deploy.sh` (k3s node holding the router binary; default `groot`,
+set it to the mbp node name).
+
+## Boat pool sync
+
+Boat (boat-lane srfree cycles) live-evals free models on OpenRouter, Kilo and NVIDIA NIM and keeps the best in
+`~/.local/state/boat-lane/srfree/best.json`. `sync_boat_pool.py` turns that into router candidates:
+
+```
+python3 sync_boat_pool.py                          # dry run: plan + diff, nothing written
+python3 sync_boat_pool.py --out /tmp/boat-sync     # + boat-sync-plan.json, boat_candidates.json, pool.json, config.yaml
+python3 sync_boat_pool.py --apply                  # writes boat_candidates.json + pool.json here (repo files only)
+python3 free_pool.py render && git diff config.yaml   # review; deploy through the pc card, never from here
+```
+
+- Boat's models are matched to existing backends by (host, model id); new ones get `or-`/`kilo-`/`nim-` + slug (a model already known on
+  another host reuses that slug, so `vllm-sr/m/<model>` groups every host).
+- Excluded, each with a printed reason: Cerebras (402), closed/Google models, non-chat models, meta-routers (`openrouter/free`,
+  `kilo-auto/free`), low quality/reliability, p50 over 30 s.
+- The router refuses more than 32 `modelRefs` per decision, so the plan keeps the best Boat scores first, then providers Boat has no keys
+  for (Groq, Cohere, SambaNova) and drops existing OpenRouter/Kilo/NIM backends Boat did not verify (`--keep-unverified` keeps them).
+- New backends carry a `boat_verified` pool row (chat eval, tool support unproven) until `free_pool.py reprobe` tool-probes them.
+- `boat_candidates.json` is read by `free_pool.candidates()`/`render()` when present; delete it to go back to the static list.
+- Tests use synthetic fixtures (`test_sync_boat_pool.py`); no Studio path is read in CI.
+
+## Spoken lane (<400 ms) and `broadcast()`
+
+`broadcast(prompt)` (#380) sends one prompt to every free model at once and returns when *all* have answered or hit the 180 s deadline,
+so it is a fan-out for diversity (`free_pool.py broadcast "<prompt>"`), not a low-latency path. Measured against mbp live on 2026-12-06
+with `stream: true`: `vllm-sr/b/groq-gpt-oss-20b` first byte 0.06 s, `vllm-sr/turbo` 0.21 s. A spoken lane under 400 ms should stream
+from `vllm-sr/turbo` or a pinned Groq endpoint and race at the client; Boat's verified models have p50 1.5-15 s end to end, too slow
+for it. Use `broadcast()` for the text lane that wants every model's answer.
+
+## `sr` plugin on Studio (needs the `pc` card; do not edit `~/.hermes/plugins/` by hand)
+
+Install without root, from a checkout of this repo at `live` (Hermes follows the symlink, so `SR_DIR` resolves to `deploy/vllm-sr`):
+
+```
+ln -sfn "$REPO/deploy/vllm-sr/hermes-plugin" "$HOME/.hermes/plugins/sr"   # REPO = the deployed z0intelligence clone
+hermes plugins validate "$REPO/deploy/vllm-sr/hermes-plugin"              # expect all checks, one private-import warning
+hermes plugins enable sr
+VLLM_SR_BASE=http://100.78.215.21:30899/v1 hermes sr status              # up: true, models: 59+, turbo: true
+```

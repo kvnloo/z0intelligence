@@ -24,7 +24,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SR_DIR = HERE.parent  # deploy/vllm-sr (the plugin dir is symlinked into a profile's plugins/)
-BASE = os.environ.get("VLLM_SR_BASE", "http://100.113.138.100:30899/v1")
+# Router URL: VLLM_SR_BASE (this plugin's own name), else VLLM_SR_URL / ROUTER_BASE, else the mbp live NodePort.
+# groot (100.113.138.100) no longer answers. Normalized to end in /v1.
+def _base() -> str:
+    raw = os.environ.get("VLLM_SR_BASE") or os.environ.get("VLLM_SR_URL") or os.environ.get("ROUTER_BASE") or "http://100.78.215.21:30899"
+    raw = raw.strip().rstrip("/")
+    for tail in ("/chat/completions", "/v1"):
+        raw = raw[: -len(tail)] if raw.endswith(tail) else raw
+    return (raw if "://" in raw else "http://" + raw).rstrip("/") + "/v1"
+
+
+BASE = _base()
 
 # env -> (provider, where to get a free key). Tier = the first tier that lists it.
 PROVIDERS = {
@@ -35,6 +45,7 @@ PROVIDERS = {
     "ZAI_API_KEY": ("Z.ai", "https://z.ai/manage-apikey/apikey-list"),
     "SAMBANOVA_API_KEY": ("SambaNova", "https://cloud.sambanova.ai/apis"),
     "SILICONFLOW_API_KEY": ("SiliconFlow", "https://cloud.siliconflow.com/account/ak"),
+    "LLM7_API_KEY": ("LLM7 (free key; anonymous calls get 401 since 12-01)", "https://token.llm7.io"),
 }
 MINIMAL = ["OPENROUTER_API_KEY", "GROQ_API_KEY"]
 POWERUSER = MINIMAL + ["NVIDIA_API_KEY", "COHERE_API_KEY", "ZAI_API_KEY"]
@@ -145,7 +156,7 @@ def onboard(tier: str, store: str, project: str | None = None, prompt=None, chec
             row["status"] = store_key(k, v, store, project) if v else "skipped"
             del v
         rows.append(row)
-    rows.append({"key": "(none)", "provider": "keyless: Kilo, OVH, LLM7", "signup": "-", "backends": per.get("keyless", 0),
+    rows.append({"key": "(none)", "provider": "keyless: Kilo, OVH", "signup": "-", "backends": per.get("keyless", 0),
                  "status": "always on; may log prompts, so public data only"})
     return rows
 

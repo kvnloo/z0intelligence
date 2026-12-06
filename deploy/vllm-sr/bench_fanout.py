@@ -4,7 +4,10 @@ Records per-call model, status, latency, and peak in-flight overlap. Usage: benc
 import json, ssl, sys, threading, time, urllib.request, urllib.error, concurrent.futures as cf
 from collections import Counter
 
-ROUTER = __import__("os").environ.get("VSR_URL", "http://100.113.138.100:30899/v1") + "/chat/completions"
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import free_pool  # noqa: E402  one place resolves the router URL (VSR_URL > VLLM_SR_URL > ROUTER_BASE > mbp live NodePort)
+ROUTER = free_pool.router_base({**os.environ, "VLLM_SR_URL": os.environ.get("VSR_URL") or os.environ.get("VLLM_SR_URL", "")}) + "/chat/completions"
 N, C = int(sys.argv[1]), int(sys.argv[2])
 OUT = sys.argv[3] if len(sys.argv) > 3 else None
 TASKS = [f"Classify the sentiment of this review as positive, negative or neutral. Answer with one word. Review #{i}: "

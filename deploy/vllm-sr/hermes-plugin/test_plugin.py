@@ -77,3 +77,21 @@ def test_status_reports_router_down_instead_of_guessing(monkeypatch):
     monkeypatch.setattr(sr, "BASE", "http://127.0.0.1:9/v1")
     s = sr.status()
     assert s["up"] is False and "error" in s and "models" not in s
+
+
+def test_router_base_is_mbp_by_default_and_env_overrides_normalize(monkeypatch):
+    for k in ("VLLM_SR_BASE", "VLLM_SR_URL", "ROUTER_BASE"):
+        monkeypatch.delenv(k, raising=False)
+    assert sr._base() == "http://100.78.215.21:30899/v1" and "100.113.138.100" not in sr._base()
+    monkeypatch.setenv("ROUTER_BASE", "h:1/v1/chat/completions")
+    assert sr._base() == "http://h:1/v1"
+    monkeypatch.setenv("VLLM_SR_URL", "http://u:2/")
+    assert sr._base() == "http://u:2/v1"
+    monkeypatch.setenv("VLLM_SR_BASE", "http://b:3/v1")
+    assert sr._base() == "http://b:3/v1"
+
+
+def test_llm7_needs_a_key_so_it_has_a_signup_row_and_is_not_listed_as_keyless():
+    assert "LLM7_API_KEY" in sr.PROVIDERS and "LLM7_API_KEY" in sr.tiers()["all"]
+    rows = sr.onboard("all", "hermes", prompt=lambda m: "", check_only=True)
+    assert "LLM7" not in [r for r in rows if r["key"] == "(none)"][0]["provider"]
