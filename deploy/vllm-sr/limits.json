@@ -1,17 +1,26 @@
 {
  "schema": "turbo.router.limits.v1",
- "observed_at": "2026-11-02T15:20:42Z",
+ "observed_at": "2026-12-06T15:45:00Z",
  "sources": {
   "groq_headers": "x-ratelimit-limit-requests = RPD, x-ratelimit-limit-tokens = TPM (per Groq docs)",
   "groq_docs": "https://console.groq.com/docs/rate-limits read 2026-11-02 (RPM, TPD)",
   "cerebras_headers": "x-ratelimit-limit-{requests,tokens}-{minute,hour,day}",
-  "samba_docs": "https://docs.sambanova.ai/docs/en/models/rate-limits read 2026-11-15 (free tier: RPM, RPD, TPD per model)"
+  "samba_docs": "https://docs.sambanova.ai/docs/en/models/rate-limits read 2026-11-15 (free tier: RPM, RPD, TPD per model)",
+  "vercel_docs": "observed 2026-12-06: GET /v1/credits balance unchanged across a $0 probe (usage.cost = 0); Vercel publishes no RPM for $0 gateway models",
+  "nous_docs": "observed 2026-12-06: zero-priced rows of inference-api /v1/models are the free plan (upstage/solar-mini-4-5:free, stealth/tinsel-alpha); no published RPM",
+  "mistral_docs": "UNVERIFIED (no key to read the plan page 2026-12-06): Experiment plan believed ~1 request/s, 500k tokens/min, 1B tokens/month; data may train models. Confirm at docs.mistral.ai",
+  "github_docs": "UNVERIFIED (catalog endpoint returned a non-JSON stub 2026-12-06): free tier believed low 15 RPM / 150 RPD, high 10 RPM / 50 RPD, 8k input tokens; worst case used",
+  "cloudflare_docs": "UNVERIFIED (no account id/token 2026-12-06): Workers AI free plan believed 10,000 neurons/day then 4006; a Workers Paid plan bills overage, so the account must stay on Free",
+  "opencode_docs": "observed 2026-12-06: /zen/v1/models lists *-free SKUs keyless; the vault key answered 401 api_key_expired; no published RPM"
  },
  "caveats": [
   "Limits are per model per organization: each model is an independent bucket.",
   "Cerebras is trial/paid credit, not a permanent free tier: these limits say nothing about remaining credit.",
   "null = not published/observed; never treat as unlimited.",
-  "accounts: providers that pool limits across every model on one key/IP; one bucket each."
+  "accounts: providers that pool limits across every model on one key/IP; one bucket each.",
+  "vercel/nous: credit-bearing hosts. Only zero-priced catalog rows may be called (sr_providers.free_proven); a conservative rpm keeps first-draw traffic small.",
+  "cloudflare: neurons_day is the real cap (10,000/day). rpd is a conservative request estimate for 8B-class models until measured; a 429/4006 'daily free allocation' blocks until UTC midnight.",
+  "mistral: tpmo is the Experiment monthly token allowance; limits() ignores keys outside rpm/rph/rpd/tpm/tpd, so it is a documented ceiling, not a pacer."
  ],
  "models": [
   {
@@ -156,6 +165,38 @@
    "rpm": 10,
    "rph": 100,
    "basis": "llm7.io publishes no hard numbers for anonymous use; conservative until measured"
+  },
+  "vercel": {
+   "rpm": 10,
+   "rpd": 500,
+   "basis": "conservative until measured: Vercel publishes no limit for $0 gateway models"
+  },
+  "nous": {
+   "rpm": 10,
+   "rpd": 500,
+   "basis": "conservative until measured: Nous publishes no limit for free-plan models"
+  },
+  "mistral": {
+   "rpm": 30,
+   "tpm": 250000,
+   "tpmo": 1000000000,
+   "gap_s": 1.0,
+   "basis": "Experiment plan ~1 RPS / 500k TPM / 1B tokens per month; half the published rate, 1 RPS spacing"
+  },
+  "github": {
+   "rpm": 10,
+   "rpd": 50,
+   "basis": "GitHub Models free tier, high-tier (worst) values: 10 RPM, 50 RPD; low-tier models allow 15 RPM / 150 RPD"
+  },
+  "cloudflare": {
+   "rpm": 30,
+   "rpd": 200,
+   "neurons_day": 10000,
+   "basis": "Workers AI free plan 10,000 neurons/day; rpd is a conservative estimate"
+  },
+  "opencode": {
+   "rpm": 10,
+   "basis": "Zen free models publish no limit; conservative until measured"
   }
  }
 }

@@ -14,7 +14,12 @@ from tasks import TASKS
 HERE = Path(__file__).resolve().parent
 FAMILY = {t["id"]: t["family"] for t in TASKS}
 HARD = {t["id"] for t in TASKS if t["id"].startswith("hard-")}
-FREE_CLASS = {"groq": "free", "nvidia": "free", "openrouter": "free", "cerebras": "free-credit", "gemini": "free-public", "router": "router"}
+FREE_CLASS = {"groq": "free", "nvidia": "free", "openrouter": "free", "cerebras": "free-credit", "router": "router",
+              # default/t_62777d2b: every provider Boat judges. vercel/nous spend credit unless $0-proven (sr_providers).
+              "kilo": "free", "ovh": "free", "llm7": "free", "samba": "free", "siliconflow": "free", "cohere": "free",
+              "zai": "free", "vercel": "free-credit", "nous": "free-credit", "mistral": "free", "github": "free",
+              "cloudflare": "free", "opencode": "free"}
+# Google/Gemini rows (old local results) fall through to "unclassified": they are never an sr:free route (owner rule O19).
 
 
 def score(rows):
@@ -33,7 +38,7 @@ def score(rows):
         errs = collections.Counter(((r.get("error") or "").split(" ") + ["", ""])[1] or ("empty" if "error" not in r else "timeout")
                                    for r in rs if not r.get("ok"))
         out[m] = {
-            "provider": m.split("/", 1)[0], "free_class": FREE_CLASS[m.split("/", 1)[0]], "n": len(rs),
+            "provider": m.split("/", 1)[0], "free_class": FREE_CLASS.get(m.split("/", 1)[0], "unclassified"), "n": len(rs),
             "reliability": round(len(ok) / len(rs), 3), "accuracy": round(sum(r["correct"] for r in rs) / len(rs), 3),
             "quality_hard": round(sum(hard) / len(hard), 3) if hard else None, "n_hard": len(hard),
             "family_acc": {f: round(sum(v) / len(v), 3) for f, v in fam.items()},

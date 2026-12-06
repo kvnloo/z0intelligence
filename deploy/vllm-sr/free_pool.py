@@ -34,11 +34,17 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "profiles"))
+import sr_providers as sp  # noqa: E402  (profiles/ is also vendored into Boat's z0int/profiles)
 OR, NIM, KILO = "https://openrouter.ai/api/v1", "https://integrate.api.nvidia.com/v1", "https://api.kilo.ai/api/gateway"
 GROQ, SAMBA = "https://api.groq.com/openai/v1", "https://api.sambanova.ai/v1"
 CEREBRAS = "https://api.cerebras.ai/v1"
 COHERE, ZAI, LLM7 = "https://api.cohere.ai/compatibility/v1", "https://api.z.ai/api/paas/v4", "https://api.llm7.io/v1"
 OVH, SF = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "https://api.siliconflow.com/v1"
+# 2026-12-06 (default/t_62777d2b): every free provider, discovered from its catalog (no static model list to rot).
+# Vercel and Nous are credit-bearing, so they are callable only with a fresh $0 proof (sr_providers.free_proven).
+VERCEL, NOUS, MISTRAL = sp.VERCEL, sp.NOUS, sp.MISTRAL
+GITHUB, CLOUDFLARE, OPENCODE = sp.GITHUB, sp.CLOUDFLARE, sp.OPENCODE
 ANON = None  # keyless endpoint
 
 # (router name, base_url, key env or ANON, provider model id, claimed context window)
@@ -87,6 +93,14 @@ CANDIDATES = [
     ("llm7-deepseek-v4-pro", LLM7, "LLM7_API_KEY", "deepseek-v4-pro", 131072),
     ("llm7-glm-5.3", LLM7, "LLM7_API_KEY", "glm-5.3", 131072),
 ]
+
+
+def provider_envs():
+    """Every key env the pool can use: CANDIDATES plus the catalog-discovered providers (+ the Cloudflare account id)."""
+    envs = {c[2] for c in CANDIDATES if c[2]} | {p["env"] for p in sp.PROVIDERS.values()} | {"CLOUDFLARE_ACCOUNT_ID"}
+    return sorted(envs)
+
+
 TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Weather for a city",
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
 FILLER = "The quick brown fox jumps over the lazy dog near the river bank. "  # ~13 tokens
@@ -94,19 +108,27 @@ SIZES = (6000, 30000, 100000)  # prompt tokens tried in order; largest accepted 
 
 
 def call(base, env, model, body, timeout=90):
-    key = os.environ.get(env) if env else "anonymous"
-    if env and not key:
+    real = sp.resolve_base(base)  # Cloudflare's URL needs the account id; without it nothing can be called
+    key = sp.api_key(env) if env else "anonymous"
+    if real is None or (env and not key):
         return "no-key", None, 0.0
+    prov = sp.provider_of_base(base)
+    if prov in sp.GUARDED and not sp.free_proven(prov, model, CATALOGS):
+        # Never call a credit-bearing host for a model no fresh catalog read lists at $0 (default/t_62777d2b).
+        return "no-free-proof", f"{prov}/{model} not listed as $0 by a catalog read in the last {sp.PROOF_TTL_S // 3600}h", 0.0
     if base == OR:
         body["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}, "allow_fallbacks": True}
     headers = {"Content-Type": "application/json", "User-Agent": "vllm-sr-free-pool/1"}
     if env:  # keyless hosts get no Authorization at all: OVH answers 403 to "Bearer anonymous" (12-01)
         headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(base + "/chat/completions", data=json.dumps({"model": model, **body}).encode(), headers=headers)
+    req = urllib.request.Request(real + "/chat/completions", data=json.dumps({"model": model, **body}).encode(), headers=headers)
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.load(r), time.time() - t0
+            out = json.load(r)
+            if prov in sp.GUARDED and sp.paid_usage(out):  # the host billed a call we proved free: stop, never retry
+                return "paid", "usage.cost > 0 on a $0 model", time.time() - t0
+            return r.status, out, time.time() - t0
     except urllib.error.HTTPError as e:
         text = e.read()[:200].decode(errors="replace")
         ra = (e.headers.get("Retry-After") or "").strip() if e.headers else ""
@@ -190,6 +212,7 @@ def rank(cap=None):
     out.sort(key=lambda o: (o["score"] is None, -(o["score"] or 0), o["_i"]))
     return [{k: v for k, v in o.items() if k != "_i"} for o in out]
 # Owner-approved prepaid credit (not free): turbo only, ahead of the free pool, for throughput.
+# O19: Cerebras stays out of sr:free (402) until funded; sync_boat_pool.DEAD_PROVIDERS and its tests enforce it.
 CREDIT = []  # Cerebras answered 402 (credit used up) 2026-11-05; re-add its two models here after a top-up.
 TRANSIENT = (408, 429, 500, 502, 503, 504)  # quota/overload: still a free backend. A probe timeout (>90 s) is not: it would stall the cascade.
 SMALL_CAP = 7000  # unprobed context (e.g. Groq's 8K TPM free tier): only small prompts go there
@@ -300,21 +323,55 @@ NOT_CHAT = re.compile(r"embed|guard|safety|parse|clip|detector|retriever|rerank|
                       r"starcoder|whisper|tts|asr|riva", re.I)
 
 
-def refresh_catalogs():
-    """Free providers' own model lists (a GET, no tokens). NIM is free per account, so every chat model counts."""
-    out = {}
+def _get_json(url, headers, timeout=30):
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout))
+
+
+def fetch_free_catalog(prov, get=_get_json):
+    """One provider's free model ids from its own catalog (a GET, no tokens spent), or None when it cannot be read
+    (missing key/account, network, bad payload). Strict $0/open-weight filters live in sr_providers.free_models."""
+    req = sp.catalog_request(prov)
+    if not req:
+        return None
+    reject = lambda mid: bool(CLOSED.search(mid) or NOT_CHAT.search(mid))
+    try:
+        payload = get(*req)
+        pages = [payload]
+        if prov == "cloudflare":  # result_info.total_pages
+            info = payload.get("result_info") or {}
+            for page in range(2, min(int(info.get("total_pages") or 1), 6) + 1):
+                pages.append(get(req[0] + f"&page={page}", req[1]))
+        rows = [m for pg in pages for m in sp._data(pg)]
+        return sp.free_models(prov, rows, reject)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def refresh_catalogs(get=_get_json):
+    """Free providers' own model lists. NIM is free per account, so every chat model counts; the six t_62777d2b
+    providers keep only models their catalog proves free. `_at` stamps each read: it is the $0 proof the
+    credit-bearing hosts (vercel, nous) need before any call."""
+    out, now = {}, time.time()
     for prov, base, env in (("nim", NIM, "NVIDIA_API_KEY"),):
-        key = os.environ.get(env)
+        key = sp.api_key(env)
         if not key:
             continue
         try:
-            req = urllib.request.Request(base + "/models", headers={"Authorization": f"Bearer {key}", **UA})
-            out[prov] = [m["id"] for m in json.load(urllib.request.urlopen(req, timeout=30))["data"]]
+            out[prov] = [m["id"] for m in get(base + "/models", {"Authorization": f"Bearer {key}", **UA})["data"]]
         except (OSError, ValueError, KeyError):
             continue
+    for prov in sp.PROVIDERS:
+        ids = fetch_free_catalog(prov, get)
+        if ids is not None:
+            out[prov] = ids
+            if prov in sp.GUARDED:
+                sp.record_proof(prov, ids, now)
     if out:
+        old = _json_file(CATALOGS)
+        merged = {k: v for k, v in old.items() if k not in out and k != "_at"} | out
+        merged["_at"] = (old.get("_at") if isinstance(old.get("_at"), dict) else {}) | {k: now for k in out}
         CATALOGS.parent.mkdir(parents=True, exist_ok=True)
-        CATALOGS.write_text(json.dumps(out | {k: v for k, v in _json_file(CATALOGS).items() if k not in out}))
+        CATALOGS.write_text(json.dumps(merged))
     return out
 
 
@@ -327,7 +384,8 @@ def _json_file(p):
 
 def discovered():
     """Free models the daily inventory or a provider catalog lists that CANDIDATES lacks, as candidate tuples:
-    every OpenRouter :free model (also via Kilo's anonymous mirror, its own quota) and every NIM chat model."""
+    every OpenRouter :free model (also via Kilo's anonymous mirror, its own quota), every NIM chat model, and the
+    $0/open-weight models of Vercel AI Gateway, Nous Portal, Mistral, GitHub Models, Cloudflare and OpenCode Zen."""
     names, hosted = {c[0] for c in CANDIDATES}, {(c[1], c[3]) for c in CANDIDATES}  # same model on the same host
     out = []
 
@@ -343,8 +401,13 @@ def discovered():
             slug, ctx = mid.split("/")[-1].removesuffix(":free"), int(m.get("context_length") or 131072)
             add("or-" + slug, OR, "OPENROUTER_API_KEY", mid, ctx)
             add("kilo-" + slug, KILO, ANON, mid, ctx)
-    for mid in _json_file(CATALOGS).get("nim", []):
+    cat = _json_file(CATALOGS)
+    for mid in cat.get("nim", []):
         add("nim-" + mid.split("/")[-1], NIM, "NVIDIA_API_KEY", mid, 131072)
+    for prov, spec in sp.PROVIDERS.items():  # vercel, nous, mistral, github, cloudflare, opencode (strict free filters)
+        for mid in cat.get(prov, []) if isinstance(cat.get(prov), list) else []:
+            if isinstance(mid, str) and not sp.GOOGLE.search(mid):
+                add(f"{spec['prefix']}-{sp.slug(mid)}", spec["base"], spec["env"], mid, spec["ctx"])
     return out
 
 
@@ -455,12 +518,17 @@ def alive(row):
     return row.get("tool_status") in TRANSIENT and not DEAD_429.search(str(row.get("error", "")))
 
 
-def render(exclude=(), out=HERE / "config.yaml", pool=None, cands=None):
+def render(exclude=(), out=HERE / "config.yaml", pool=None, cands=None, proof=None):
     """Write the router config. *exclude*: backends `pace` found out of quota until their reset.
-    *pool* / *cands*: rows and candidate tuples to render instead of the committed ones (sync_boat_pool dry runs)."""
+    *pool* / *cands*: rows and candidate tuples to render instead of the committed ones (sync_boat_pool dry runs).
+    *proof(provider, model) -> bool*: $0 proof for credit-bearing hosts (default: a fresh catalog read); a Vercel/Nous
+    backend without it is never rendered, and a Cloudflare backend without CLOUDFLARE_ACCOUNT_ID cannot be addressed."""
     pool = pool_rows() if pool is None else pool
     exclude = set(exclude) | set(boat()["exclude"] if cands is None else ())
     live = [c for c in (candidates() if cands is None else cands) if alive(pool.get(c[0], {}))]
+    proof = proof or (lambda prov, mid: sp.free_proven(prov, mid, CATALOGS))
+    live = [c for c in live if sp.resolve_base(c[1]) and (sp.provider_of_base(c[1]) not in sp.GUARDED
+                                                         or proof(sp.provider_of_base(c[1]), c[3]))]
     live = [c for c in live if c[0] not in exclude] or live  # every backend capped: keep the pool, never render empty
     bare = lambda c: c[3].split("/")[-1].removesuffix(":free")
     cap = capability()
@@ -472,7 +540,7 @@ def render(exclude=(), out=HERE / "config.yaml", pool=None, cands=None):
         # Backend = quota bucket, so the circuit breaker trips per bucket: one Groq model (own limits) never
         # benches its siblings, while NIM/OpenRouter models share their account's breaker.
         backend = {"name": bucket(name), "provider": "vllm", "openai_compat_gateway": True,
-                   "base_url": base, "weight": 100, "extra_headers": UA}
+                   "base_url": sp.resolve_base(base), "weight": 100, "extra_headers": UA}
         if env:
             backend["api_key_env"] = env
         else:
@@ -583,7 +651,8 @@ NS, MARGIN, EXCLUDE_S = "vllm-sr", 0.95, 3600
 NO_BALANCE_S = 6 * 3600  # a 402 / dead-balance 429 keeps the backend out this long, then free-pace lets it retry
 MIN, HOUR, DAY = 60, 3600, 86400
 WIN = {"rpm": ("req", MIN), "rph": ("req", HOUR), "rpd": ("req", DAY), "tpm": ("tok", MIN), "tpd": ("tok", DAY)}
-SHARED = {"or-": "openrouter", "kilo-": "kilo", "nim-": "nim", "cohere-": "cohere", "zai-": "zai", "llm7-": "llm7"}
+SHARED = {"or-": "openrouter", "kilo-": "kilo", "nim-": "nim", "cohere-": "cohere", "zai-": "zai", "llm7-": "llm7",
+          "vercel-": "vercel", "nous-": "nous", "mistral-": "mistral", "gh-": "github", "cf-": "cloudflare", "zen-": "opencode"}
 
 
 def model_key(backend):
@@ -910,7 +979,7 @@ def deployed():
     import subprocess
     r = subprocess.run(["kubectl", "-n", "vllm-sr", "get", "cm", "semantic-router-config", "-o",
                         "jsonpath={.data.config\\.yaml}"], capture_output=True, text=True, timeout=30)
-    names = set(_re.findall(r"\b(?:nim|groq|or|kilo|ovh|samba|sf|cerebras)-[a-z0-9.\-]+", r.stdout))
+    names = set(_re.findall(r"\b(?:nim|groq|or|kilo|ovh|samba|sf|cerebras|cohere|zai|llm7|vercel|nous|mistral|gh|cf|zen)-[a-z0-9.\-]+", r.stdout))
     return names or set(REASONERS + FAST)
 
 

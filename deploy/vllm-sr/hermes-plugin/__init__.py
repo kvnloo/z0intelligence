@@ -5,10 +5,11 @@ own credential paths (hermes_cli.config.save_env_value_secure, secret_prompt.mas
 `secrets.bitwarden` config of `hermes secrets bitwarden`). No second provider list, router or vault.
 
   hermes sr status                       router health, endpoints, pool size, which provider keys are set
+  hermes sr providers                    every free provider: key set?, free guard, backend count
   hermes sr onboard --tier T --store S   key checklist for a tier; on a TTY, masked prompt per missing key
   hermes sr bench [N C] [--model M]      fanout throughput bench through the router (default turbo)
   hermes sr lanes X [--models Y]         free_pool.py lane plan
-  /sr [status|tiers]                     same facts in chat (never values)
+  /sr [status|tiers|providers]          same facts in chat (never values)
 
 Tiers are cumulative and derived from free_pool.CANDIDATES, so a new provider lands in `all` without an edit
 here (the test fails until it is given a signup URL). Values are never printed, logged or returned.
@@ -46,6 +47,24 @@ PROVIDERS = {
     "SAMBANOVA_API_KEY": ("SambaNova", "https://cloud.sambanova.ai/apis"),
     "SILICONFLOW_API_KEY": ("SiliconFlow", "https://cloud.siliconflow.com/account/ak"),
     "LLM7_API_KEY": ("LLM7 (free key; anonymous calls get 401 since 12-01)", "https://token.llm7.io"),
+    # default/t_62777d2b: catalog-discovered providers (strict free filters in profiles/sr_providers.py)
+    "VERCEL_AI_GW_KEY": ("Vercel AI Gateway ($0 models only)", "https://vercel.com/~/ai-gateway/api-keys"),
+    "NOUS_API_KEY": ("Nous Portal (free-plan $0 models only)", "https://portal.nousresearch.com/api-keys"),
+    "MISTRAL_API_KEY": ("Mistral Experiment (open-weight)", "https://console.mistral.ai/api-keys"),
+    "GITHUB_MODELS_TOKEN": ("GitHub Models (open-weight)", "https://github.com/settings/personal-access-tokens"),
+    "CLOUDFLARE_API_TOKEN": ("Cloudflare Workers AI (Free plan)", "https://dash.cloudflare.com/profile/api-tokens"),
+    "CLOUDFLARE_ACCOUNT_ID": ("Cloudflare account id (not secret; builds the Workers AI URL)", "https://dash.cloudflare.com/"),
+    "OPENCODE_ZEN_API_KEY": ("OpenCode Zen (*-free models)", "https://opencode.ai/auth"),
+}
+# What each added provider can and cannot do for you; shown by `hermes sr providers` and the onboarding table.
+NOTES = {
+    "VERCEL_AI_GW_KEY": "also read from AI_GATEWAY_API_KEY; only zero-priced catalog rows are ever called, so the $5 credit stays untouched",
+    "NOUS_API_KEY": "optional: a signed-in Hermes `nous` login (~/.hermes/auth.json) serves local probes for ~30 min; the router needs this long-lived key",
+    "MISTRAL_API_KEY": "Experiment plan may train on your prompts: public data only",
+    "GITHUB_MODELS_TOKEN": "needs the `models:read` permission; free tier is ~50-150 requests/day and 8k-token prompts",
+    "CLOUDFLARE_API_TOKEN": "keep the account on the Free plan (10,000 neurons/day): a Workers Paid plan bills the overage",
+    "CLOUDFLARE_ACCOUNT_ID": "set together with CLOUDFLARE_API_TOKEN",
+    "OPENCODE_ZEN_API_KEY": "Zen keys expire: the vault key answered 401 api_key_expired on 2026-12-06",
 }
 MINIMAL = ["OPENROUTER_API_KEY", "GROQ_API_KEY"]
 POWERUSER = MINIMAL + ["NVIDIA_API_KEY", "COHERE_API_KEY", "ZAI_API_KEY"]
@@ -63,13 +82,15 @@ def free_pool():
 
 def tiers(fp=None) -> dict[str, list[str]]:
     fp = fp or free_pool()
-    envs = sorted({c[2] for c in fp.CANDIDATES if c[2]})
+    envs = fp.provider_envs()
     return {"minimal": MINIMAL, "poweruser": POWERUSER, "all": POWERUSER + [e for e in envs if e not in POWERUSER]}
 
 
 def backends_per_key(fp=None) -> dict[str, int]:
+    """Router backends each key unlocks: the committed CANDIDATES plus what the last catalog refresh discovered."""
     out: dict[str, int] = {}
-    for c in (fp or free_pool()).CANDIDATES:
+    fp = fp or free_pool()
+    for c in fp.CANDIDATES + fp.discovered():
         out[c[2] or "keyless"] = out.get(c[2] or "keyless", 0) + 1
     return out
 
@@ -151,6 +172,8 @@ def onboard(tier: str, store: str, project: str | None = None, prompt=None, chec
     for k in keys:
         name, url = PROVIDERS[k]
         row = {"key": k, "provider": name, "signup": url, "backends": per.get(k, 0), "status": "set" if have[k] else "missing"}
+        if k in NOTES:
+            row["note"] = NOTES[k]
         if not have[k] and interactive:
             v = (prompt(f"{name} key ({url}), Enter to skip: ") or "").strip()
             row["status"] = store_key(k, v, store, project) if v else "skipped"
@@ -176,7 +199,28 @@ def status() -> dict:
         out.update(pool_alive=len(p.get("pool", [])), excluded=len(p.get("excluded", [])))
     keys = tiers()["all"]
     out["keys_set"] = {k: v for k, v in present(keys, "hermes").items()}
+    out["nous_oauth"] = free_pool().sp.nous_oauth_state()[0]  # valid | expired | absent (state only, never the token)
     return out
+
+
+def providers() -> list[dict]:
+    """Every free provider the pool can use, for `hermes sr providers`: env, whether it is set (names only), how it is
+    kept free, and how many backends it has. Google/Gemini and Cerebras are listed as refused, not as options."""
+    fp = free_pool()
+    per = backends_per_key(fp)
+    sp = fp.sp
+    have = present(sorted({k for k in PROVIDERS}), "hermes")
+    rows = []
+    for env, (name, url) in PROVIDERS.items():
+        prov = next((p for p, v in sp.PROVIDERS.items() if v["env"] == env), None)
+        rows.append({"provider": name, "key": env, "set": have.get(env, False), "backends": per.get(env, 0),
+                     "guard": "$0 proof required before any call" if prov in sp.GUARDED else
+                              ("catalog filter" if prov else "pool candidate"), "signup": url, "note": NOTES.get(env, "")})
+    rows.append({"provider": "keyless: Kilo, OVH", "key": "(none)", "set": True, "backends": per.get("keyless", 0),
+                 "guard": "public data only", "signup": "-", "note": ""})
+    rows += [{"provider": "Google/Gemini", "key": "-", "set": False, "backends": 0, "guard": "REFUSED (owner rule O19)", "signup": "-", "note": ""},
+             {"provider": "Cerebras", "key": "-", "set": False, "backends": 0, "guard": "REFUSED (402 until funded)", "signup": "-", "note": ""}]
+    return rows
 
 
 BENCH_RESULTS = Path("/mnt/zer0models/workspace/zer0/data/operations/bench-round1-20261105/results.jsonl")
@@ -226,6 +270,7 @@ def _table(rows: list[dict]) -> str:
 def setup_parser(p):
     sub = p.add_subparsers(dest="sr_cmd")
     sub.add_parser("status", help="router health, endpoints, pool, keys present")
+    sub.add_parser("providers", help="every free provider: key, free guard, backend count")
     o = sub.add_parser("onboard", help="store free-provider keys for a tier")
     o.add_argument("--tier", choices=("minimal", "poweruser", "all"), default="minimal")
     o.add_argument("--store", choices=STORES, default="hermes")
@@ -246,6 +291,8 @@ def run(args) -> int:
     cmd = getattr(args, "sr_cmd", None) or "status"
     if cmd == "status":
         print(json.dumps(status(), indent=1))
+    elif cmd == "providers":
+        print(json.dumps(providers(), indent=1))
     elif cmd == "onboard":
         print(_table(onboard(args.tier, args.store, args.bws_project, check_only=args.check)))
     elif cmd == "bench":
@@ -264,12 +311,14 @@ def slash(raw_args: str = "", invocation=None) -> str:
     if a == "tiers":
         per = backends_per_key()
         return json.dumps({t: {k: per.get(k, 0) for k in ks} for t, ks in tiers().items()}, indent=1)
+    if a == "providers":
+        return json.dumps([{k: r[k] for k in ("provider", "key", "set", "backends", "guard")} for r in providers()], indent=1)
     if a not in ("", "status"):
-        return "Usage: /sr [status|tiers]   (onboarding asks for keys, so it runs in a terminal: hermes sr onboard)"
+        return "Usage: /sr [status|tiers|providers]   (onboarding asks for keys, so it runs in a terminal: hermes sr onboard)"
     return json.dumps(status(), indent=1)
 
 
 def register(ctx):
     ctx.register_cli_command(name="sr", help="Free semantic router: status, onboarding tiers, bench, lanes",
                              setup_fn=setup_parser, handler_fn=run)
-    ctx.register_command("sr", handler=slash, description="Free router status and key tiers", args_hint="[status|tiers]")
+    ctx.register_command("sr", handler=slash, description="Free router status and key tiers", args_hint="[status|tiers|providers]")

@@ -95,3 +95,46 @@ def test_llm7_needs_a_key_so_it_has_a_signup_row_and_is_not_listed_as_keyless():
     assert "LLM7_API_KEY" in sr.PROVIDERS and "LLM7_API_KEY" in sr.tiers()["all"]
     rows = sr.onboard("all", "hermes", prompt=lambda m: "", check_only=True)
     assert "LLM7" not in [r for r in rows if r["key"] == "(none)"][0]["provider"]
+
+
+NEW_KEYS = ["VERCEL_AI_GW_KEY", "NOUS_API_KEY", "MISTRAL_API_KEY", "GITHUB_MODELS_TOKEN", "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID", "OPENCODE_ZEN_API_KEY"]
+
+
+def test_every_t_62777d2b_key_is_in_all_tier_with_a_signup_row_and_a_note():
+    t = sr.tiers()
+    for k in NEW_KEYS:
+        assert k in t["all"] and k in sr.PROVIDERS and k in sr.NOTES, k
+        assert sr.PROVIDERS[k][1].startswith("https://")
+    assert not any(k in t["minimal"] + t["poweruser"] for k in NEW_KEYS)       # opt-in: the default tiers stay as they were
+    assert not any("GOOGLE" in k or "GEMINI" in k or "CEREBRAS" in k for k in t["all"])
+
+
+def test_providers_lists_names_only_guards_and_refuses_google_and_cerebras(monkeypatch):
+    monkeypatch.setattr(sr, "present", lambda keys, store, project=None: {k: k == "MISTRAL_API_KEY" for k in keys})
+    rows = sr.providers()
+    by = {r["key"]: r for r in rows}
+    assert by["VERCEL_AI_GW_KEY"]["guard"].startswith("$0 proof") and by["NOUS_API_KEY"]["guard"].startswith("$0 proof")
+    assert by["MISTRAL_API_KEY"]["guard"] == "catalog filter" and by["MISTRAL_API_KEY"]["set"] is True
+    assert by["NOUS_API_KEY"]["set"] is False and by["GROQ_API_KEY"]["guard"] == "pool candidate"
+    refused = {r["provider"]: r["guard"] for r in rows if r["guard"].startswith("REFUSED")}
+    assert set(refused) == {"Google/Gemini", "Cerebras"} and "O19" in refused["Google/Gemini"]
+    assert all(set(r) == {"provider", "key", "set", "backends", "guard", "signup", "note"} for r in rows)
+    assert all(isinstance(r["set"], bool) for r in rows)                         # presence only, never a value
+
+
+def test_backends_per_key_counts_catalog_discovered_models(monkeypatch, tmp_path):
+    fp = sr.free_pool()
+    monkeypatch.setattr(fp, "CATALOGS", tmp_path / "c.json")
+    monkeypatch.setattr(fp, "INVENTORY", tmp_path / "none")
+    (tmp_path / "c.json").write_text(json.dumps({"opencode": ["glm-5-free", "kimi-free"], "github": ["google/gemma-3"]}))
+    n = sr.backends_per_key(fp)
+    assert n["OPENCODE_ZEN_API_KEY"] == 2 and "GITHUB_MODELS_TOKEN" not in n       # Google model dropped at discovery
+
+
+def test_status_reports_nous_login_state_only(monkeypatch):
+    monkeypatch.setattr(sr, "BASE", "http://127.0.0.1:9/v1")
+    monkeypatch.setattr(sr, "present", lambda keys, store, project=None: {k: False for k in keys})
+    monkeypatch.setattr(sr.free_pool().sp, "nous_oauth_state", lambda *a, **k: ("valid", "agent-key-that-must-not-leak"))
+    s = sr.status()
+    assert s["nous_oauth"] == "valid" and "agent-key-that-must-not-leak" not in json.dumps(s)
