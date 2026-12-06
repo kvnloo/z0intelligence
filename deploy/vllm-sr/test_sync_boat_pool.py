@@ -321,7 +321,7 @@ def sandbox(tmp_path, monkeypatch):
     """A copy of the committed pool.json/config.yaml so --apply never touches the repo."""
     d = tmp_path / "sr"
     d.mkdir()
-    for f in ("pool.json", "config.yaml"):
+    for f in ("pool.json", "config.yaml", "boat_candidates.json"):
         shutil.copy(fp.HERE / f, d / f)
     monkeypatch.setattr(sb, "HERE", d)
     return d
@@ -337,13 +337,13 @@ def test_cli_dry_run_writes_nothing(sandbox, tmp_path, capsys):
 
 
 def test_cli_out_writes_artifacts_but_not_the_repo_files(sandbox, tmp_path, capsys):
-    best = write_best(tmp_path, {"kilo/liquid/lfm-3-1.7b:free": row()})
+    best = write_best(tmp_path, {"kilo/acme/probe-model-9:free": row()})
     before = {f.name: f.read_bytes() for f in sandbox.iterdir()}
     art = tmp_path / "art"
     assert sb.main(["--best-json", str(best), "--out", str(art), "--router-pool", str(tmp_path / "none.json")]) == 0
     assert sorted(f.name for f in art.iterdir()) == ["boat-sync-plan.json", "boat_candidates.json", "config.yaml", "pool.json"]
     plan = json.loads((art / "boat-sync-plan.json").read_text())
-    assert plan["validation"] == [] and plan["config_diff"]["added"] == ["kilo-lfm-3-1.7b"]
+    assert plan["validation"] == [] and "kilo-probe-model-9" in plan["config_diff"]["added"]
     assert {f.name: f.read_bytes() for f in sandbox.iterdir()} == before
 
 

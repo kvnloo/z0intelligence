@@ -145,6 +145,7 @@
    "basis": "openrouter.ai/docs/api/reference/limits: 20 RPM, 1000 RPD on :free with >=10 credits, per account"
   },
   "kilo": {
+   "rpm": 3,
    "rph": 200,
    "basis": "Kilo gateway anonymous :free, ~200 req/h per IP (PROMOTION_MODEL_LIMIT_REACHED)"
   },
