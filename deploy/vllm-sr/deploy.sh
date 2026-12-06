@@ -19,6 +19,9 @@ ENV_PY=${ENV_PY:-$HOME/.hermes/hermes-agent/venv/bin/python}
 VLLM_SR_NODE=${VLLM_SR_NODE:-groot}
 # Existing models PVC to mount (mbp: semantic-router-models-mbp, bound to the mbp node). Empty = chart-created PVC.
 VLLM_SR_PVC=${VLLM_SR_PVC:-}
+# Keep a running router image instead of the digest chart-local.patch pins (image bumps are their own audited step).
+VLLM_SR_IMAGE_TAG=${VLLM_SR_IMAGE_TAG:-}
+# vllm-sr CLI >= 0.4 renamed the target kubernetes -> k8s; set VSR_TARGET=k8s with those.
 
 if [[ ! -f $CACHE/.patched ]]; then
   rm -rf "$CACHE.tmp" && mkdir -p "$CACHE.tmp"
@@ -51,15 +54,17 @@ sed -i -E "s/^  applyValuesRevision: .*/  applyValuesRevision: \"$REV\"/" "$CHAR
 # Patched router binary (build-router.sh), named by router.patch hash: a patch change without a rebuild refuses to deploy.
 ROUTER_BIN=${ROUTER_BIN:-$HOME/.local/lib/vllm-sr/router-e38f1fe7-$(sha256sum "$HERE/router.patch" | cut -c1-12)}
 [[ -x $ROUTER_BIN ]] || { echo "deploy refused: $ROUTER_BIN missing; run $HERE/build-router.sh" >&2; exit 1; }
-"$(dirname "$VSR")/python" - "$CHART/values.yaml" "$ROUTER_BIN" "$VLLM_SR_NODE" "$VLLM_SR_PVC" <<'PY'
+"$(dirname "$VSR")/python" - "$CHART/values.yaml" "$ROUTER_BIN" "$VLLM_SR_NODE" "$VLLM_SR_PVC" "$VLLM_SR_IMAGE_TAG" <<'PY'
 import pathlib, sys, yaml
-p, binary, node, pvc = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+p, binary, node, pvc, tag = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 v = yaml.safe_load(p.read_text())
 v["nodeSelector"] = {"kubernetes.io/hostname": node}  # the hostPath binary lives on this node
 v["extraVolumes"] = [{"name": "router-bin", "hostPath": {"path": binary, "type": "File"}}]
 v["extraVolumeMounts"] = [{"name": "router-bin", "mountPath": "/usr/local/bin/router", "readOnly": True}]
 if pvc:
     v.setdefault("persistence", {})["existingClaim"] = pvc
+if tag:
+    v.setdefault("image", {})["tag"] = tag
 p.write_text(yaml.safe_dump(v, sort_keys=False))
 PY
 
@@ -70,7 +75,7 @@ LOG=$(mktemp)
 set +e
 timeout 420 "$ENV_PY" "$ENV_EXEC" --allow GROQ_API_KEY --allow CEREBRAS_API_KEY --allow NVIDIA_API_KEY --allow OPENROUTER_API_KEY --allow SAMBANOVA_API_KEY --allow COHERE_API_KEY --allow ZAI_API_KEY --allow SILICONFLOW_API_KEY --allow VLLM_SR_SUBPROXY_TOKEN -- \
   env FREE_ANON_API_KEY=anonymous PATH="$(dirname "$VSR"):$HOME/.local/bin:$PATH" KUBECONFIG="$KUBECONFIG" \
-  "$VSR" serve --target kubernetes --config "$CFG" --chart-dir "$CHART" --namespace vllm-sr \
+  "$VSR" serve --target "${VSR_TARGET:-kubernetes}" --config "$CFG" --chart-dir "$CHART" --namespace vllm-sr \
   --profile dev --platform cpu --minimal > "$LOG" 2>&1
 rc=$?
 set -e
