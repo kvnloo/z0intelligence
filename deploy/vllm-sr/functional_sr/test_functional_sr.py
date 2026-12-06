@@ -1,0 +1,967 @@
+"""python3 -m pytest deploy/vllm-sr/functional_sr   (synthetic fixtures + loopback mock upstreams; no network, no host secrets, no host state)"""
+import json
+import select
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from functional_sr import aodl_bridge as ab  # noqa: E402
+from functional_sr import security as sec  # noqa: E402
+from functional_sr import server as srv  # noqa: E402
+from functional_sr import tokenomics as tk  # noqa: E402
+from functional_sr import upstream  # noqa: E402
+from functional_sr.config import Config  # noqa: E402
+from functional_sr.registry import Endpoint, Registry  # noqa: E402
+
+# Fake secrets are assembled at runtime so no scanner flags this file.
+FAKE_SK = "sk-" + "a1b2c3d4e5f6g7h8i9j0" * 2
+FAKE_AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+
+# --- loopback mock upstream ---------------------------------------------------------------------------------------
+class Mock:
+    """OpenAI-compatible stub. by_model maps the request's `model` to {text, delay, status}; records calls and aborted connections."""
+
+    def __init__(self, text="ok", delay=0.0, status=200, by_model=None):
+        self.default = {"text": text, "delay": delay, "status": status}
+        self.by_model = by_model or {}
+        self.calls, self.aborted, self.active, self.peak = [], 0, 0, 0
+        self.lock = threading.Lock()
+        mock = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                data = json.dumps({"object": "list", "data": [{"id": "m"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                cfg = {**mock.default, **mock.by_model.get(body.get("model"), {})}
+                with mock.lock:
+                    mock.calls.append({"body": body, "headers": dict(self.headers.items()), "path": self.path})
+                    mock.active += 1
+                    mock.peak = max(mock.peak, mock.active)
+                try:
+                    end = time.monotonic() + cfg["delay"]
+                    while time.monotonic() < end:
+                        time.sleep(0.01)
+                        r, _, _ = select.select([self.connection], [], [], 0)
+                        if r and self.connection.recv(1, socket.MSG_PEEK) == b"":
+                            with mock.lock:
+                                mock.aborted += 1
+                            return
+                    if body.get("stream") and cfg["status"] == 200:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        for piece in (cfg["text"][:2], cfg["text"][2:]):
+                            self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode())
+                            self.wfile.flush()
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        self.close_connection = True
+                        return
+                    out = {"choices": [{"message": {"content": cfg["text"]}}]} if cfg["status"] == 200 else {"error": {"message": "x"}}
+                    data = json.dumps(out).encode()
+                    self.send_response(cfg["status"])
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    with mock.lock:
+                        mock.aborted += 1
+                finally:
+                    with mock.lock:
+                        mock.active -= 1
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}/v1"
+
+    def wait_aborted(self, n=1, timeout=2.0):
+        end = time.monotonic() + timeout
+        while self.aborted < n and time.monotonic() < end:
+            time.sleep(0.01)
+        return self.aborted
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def iso(minutes_ago=1.0):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+
+
+def live_doc(minutes_ago=1.0, **lanes):
+    return {"refreshed_at": iso(minutes_ago), "lanes_at": iso(minutes_ago), "source": "test", "lanes": lanes}
+
+
+POOL = {"probed_at": "2026-11-08T00:00:00Z", "rows": [
+    {"name": "groq-gpt-oss-120b", "tool_status": 200, "tool_call": True, "tool_s": 0.3},
+    {"name": "groq-gpt-oss-20b", "tool_status": 200, "tool_call": True, "tool_s": 0.4},
+    {"name": "or-nemotron-ultra", "tool_status": 200, "tool_call": True, "tool_s": 2.0},
+    {"name": "nim-nemotron-ultra", "tool_status": 200, "tool_call": True, "tool_s": 3.0},
+    {"name": "nim-gemma-4-31b", "tool_status": 200, "tool_call": True, "tool_s": 0.2},   # Google family: must never register
+    {"name": "llm7-glm", "tool_status": 401, "tool_call": False, "tool_s": 0.3}]}          # dead: not registered
+LIMITS = {"models": [{"provider": "groq", "model": "openai/gpt-oss-120b", "rpm": 30}, {"provider": "groq", "model": "openai/gpt-oss-20b", "rpm": 30}],
+          "accounts": {"openrouter": {"rpm": 20}, "nim": {"rpm": 40}}}
+BOAT = {"at": "x", "rows": {"openrouter/baidu/ernie-x:free": {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 1.5},
+                            "kilo/google/gemini-9:free": {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 1.0}}}
+LANES_OK = {"claude2": {"weekly_used_pct": 40.0, "pace_ratio": 0.5, "band": "under-burn", "max_workflow_agents": 12},
+            "claude3": {"weekly_used_pct": 60.0, "pace_ratio": 2.0, "band": "on-pace", "max_workflow_agents": 6},
+            "claude": {"weekly_used_pct": 97.0, "pace_ratio": 1.0, "band": "on-pace", "max_workflow_agents": 6},
+            "claude4": {"weekly_used_pct": 5.0, "pace_ratio": 0.1, "band": "hard-throttle", "max_workflow_agents": 0}}
+
+
+@pytest.fixture
+def world(tmp_path):
+    """Mock sr/boat/local/paid upstreams + a Config whose every file lives in tmp_path."""
+    sr, boat, local, paid = Mock("sr-answer"), Mock("boat-answer"), Mock("local-answer"), Mock("paid-answer")
+    files = {"pool.json": POOL, "limits.json": LIMITS, "best.json": BOAT, "live.json": live_doc(**LANES_OK)}
+    for n, d in files.items():
+        (tmp_path / n).write_text(json.dumps(d))
+    cfg = Config(host="127.0.0.1", port=0, sr_url=sr.url, sr_shadow_url=sr.url, boat_url=boat.url, local_url=local.url,
+                 local_models=("qwen",), live_json=tmp_path / "live.json", routing_json=None, boat_best=tmp_path / "best.json",
+                 pool_json=tmp_path / "pool.json", limits_json=tmp_path / "limits.json", pace_json=tmp_path / "pace.json",
+                 seats=[{"id": "paid/claude2", "kind": "direct_sdk", "lane": "claude2", "model": "claude-x", "base_url": paid.url,
+                         "headers": {"X-Seat-Lane": "claude2"}},
+                        {"id": "paid/claude3", "kind": "hermes_seat", "lane": "claude3", "model": "claude-y", "base_url": paid.url},
+                        {"id": "paid/claude", "kind": "direct_sdk", "lane": "claude", "model": "claude-z", "base_url": paid.url},
+                        {"id": "paid/claude4", "kind": "direct_sdk", "lane": "claude4", "model": "claude-w", "base_url": paid.url},
+                        {"id": "paid/chatgpt", "kind": "chatgpt", "lane": "codex", "model": "gpt-x", "base_url": ""}],
+                 probe_timeout=1.0, request_timeout=10.0)
+    w = type("W", (), {})()
+    w.sr, w.boat, w.local, w.paid, w.cfg, w.tmp = sr, boat, local, paid, cfg, tmp_path
+    w.app = srv.App(cfg)
+    yield w
+    for m in (sr, boat, local, paid):
+        m.close()
+
+
+def call(w, path, body, **headers):
+    r = w.app.handle("POST", path, headers, body)
+    return r.status, r.body, r.headers
+
+
+def chat(w, model, content="hello world", **headers):
+    return call(w, "/v1/chat/completions", {"model": model, "messages": [{"role": "user", "content": content}]}, **headers)
+
+
+def total_calls(w):
+    return sum(len(m.calls) for m in (w.sr, w.boat, w.local, w.paid))
+
+
+def ep(kind, **kw):
+    base = {"id": f"{kind}/x", "kind": kind, "base_url": "http://127.0.0.1:1/v1", "model": "m"}
+    return Endpoint(**{**base, **kw})
+
+
+def cls(tier, text="plain public text", sanitized=None):
+    return sec.classify(tier, text, sanitized)
+
+
+# =============================================================== security ==========================================
+def test_parse_tier():
+    assert [sec.parse_tier(x) for x in ("t0", "T3", 2, None, "")] == ["T0", "T3", "T2", None, None]
+    for bad in ("T5", "public", "-1"):
+        with pytest.raises(ValueError):
+            sec.parse_tier(bad)
+
+
+def test_undeclared_tier_defaults_to_t1_and_free_refuses():
+    c = sec.classify(None, "what is 2+2")
+    assert c.effective == "T1" and "no tier declared" in c.notes[0]
+    d = sec.authorize(ep("sr_free"), c, False)
+    assert not d.allow and d.status == 403 and d.code == "tier_exceeds_lane"
+    assert sec.authorize(ep("local"), c, False).allow
+    assert sec.authorize(ep("paid"), c, True).allow
+
+
+def test_declared_t0_clean_text_reaches_free_but_scan_cannot_be_lowered():
+    assert sec.authorize(ep("sr_free"), cls("T0"), False).allow
+    for leak in ("mail me at alice@example.com", "see /Users/alice/notes.txt", "call 512-555-0147", "ssn 123-45-6789",
+                 "host 100.78.215.21", "this is CONFIDENTIAL"):
+        c = sec.classify("T0", leak)
+        assert c.effective == "T2", leak
+        assert not sec.authorize(ep("sr_free"), c, False).allow
+        assert not sec.authorize(ep("paid"), c, True).allow       # T2 never goes to a paid seat
+        assert sec.authorize(ep("local"), c, False).allow
+
+
+def test_t4_refused_everywhere():
+    for text in (FAKE_SK, FAKE_AWS, "-----BEGIN RSA PRIVATE KEY-----\nabc", "password = hunter2hunter2", "Bearer " + "x" * 30):
+        c = sec.classify("T0", text)
+        assert c.effective == "T4", text
+        for kind in ("sr_free", "boat", "local", "paid"):
+            d = sec.authorize(ep(kind), c, True)
+            assert not d.allow and d.code == "secret_refused"
+    assert sec.classify("T4", "harmless").effective == "T4"   # an explicit T4 is honored
+
+
+def test_luhn_only_flags_real_card_numbers():
+    assert sec.classify("T0", "card 4111 1111 1111 1111").effective == "T2"
+    assert sec.classify("T0", "order 1234 5678 9012 3456").effective == "T0"
+
+
+def test_t1_goes_paid_or_local_never_free_unless_anonymized():
+    c = cls("T1")
+    assert not sec.authorize(ep("sr_free"), c, True).allow and not sec.authorize(ep("boat"), c, True).allow
+    assert sec.authorize(ep("paid"), c, True).allow and sec.authorize(ep("local"), c, False).allow
+    s = sec.classify("T1", "a paraphrase with the names removed", "paid")
+    assert s.free_tier == "T0" and s.sanitized_by == "paid" and s.effective == "T1"
+    assert sec.authorize(ep("sr_free"), s, False).allow
+    assert not sec.authorize(ep("paid"), s, False).allow     # still T1 for the paid gate: O19 applies
+
+
+def test_sanitized_attestation_is_narrow():
+    assert sec.classify("T1", "x", "free").sanitized_by is None            # only paid|local may anonymize
+    assert sec.classify("T1", "x", "yes").sanitized_by is None
+    assert sec.classify(None, "x", "paid").sanitized_by is None            # must be an explicit T1 request
+    assert sec.classify("T2", "x", "local").free_tier == "T2"
+    leaky = sec.classify("T1", "still has bob@example.com", "paid")        # the sanitizer failed: PII remains
+    assert leaky.sanitized_by is None and leaky.effective == "T2"
+
+
+def test_t2_t3_local_only():
+    for t in ("T2", "T3"):
+        c = cls(t)
+        assert sec.authorize(ep("local"), c, True).allow
+        for kind in ("sr_free", "boat", "paid"):
+            assert not sec.authorize(ep(kind), c, True).allow
+
+
+def test_google_ban_on_free_lanes():
+    for model in ("gemini-3-pro", "google/gemma-4", "nim-gemma-4-31b", "vertex-x", "palm-2"):
+        d = sec.authorize(ep("sr_free", model=model, id=f"vllm-sr/b/{model}"), cls("T0"), False)
+        assert d.code == "google_banned_on_free", model
+    assert sec.authorize(ep("boat", model="kilo/google/gemini-9:free", id="boat/g"), cls("T0"), False).code == "google_banned_on_free"
+    assert sec.authorize(ep("sr_free", model="gpt-oss-120b"), cls("T0"), False).allow
+
+
+def test_registry_never_registers_google_or_dead_backends(world):
+    reg = Registry(world.cfg)
+    ids = set(reg.endpoints)
+    assert not any("gemma" in i or "gemini" in i for i in ids)
+    assert "vllm-sr/b/llm7-glm" not in ids and "vllm-sr/b/groq-gpt-oss-120b" in ids
+    assert any("gemma" in n or "gemini" in n for n in reg.notes)
+
+
+def test_o19_no_paid_spill_unless_opted_in():
+    d = sec.authorize(ep("paid", configured=True), cls("T1"), False)
+    assert not d.allow and d.code == "paid_spill_blocked"
+    assert sec.authorize(ep("paid"), cls("T1"), True).allow
+    assert sec.authorize(ep("paid", configured=False), cls("T1"), True).code == "seat_unconfigured"
+
+
+def test_paid_never_through_vllm_sr():
+    seat = ep("paid", base_url="http://100.78.215.21:30899/v1/chat")
+    d = sec.authorize(seat, cls("T1"), True, ("http://100.78.215.21:30899/v1",))
+    assert d.code == "paid_via_sr_forbidden"
+    assert sec.check_request_model("claude-opus-5-5", True).code == "paid_via_sr_forbidden"
+    assert sec.check_request_model("gpt-6.2-sol", True).code == "paid_via_sr_forbidden"
+    assert sec.check_request_model("gpt-oss-120b", True).allow
+    assert sec.authorize(ep("sr_free", model="claude-3"), cls("T0"), False).code == "paid_via_sr_forbidden"
+
+
+def test_strip_to_bare_request():
+    body = {"model": "vllm-sr/turbo", "brief": "private plans", "tv_state": {"a": 1}, "exchanges": [1], "metadata": {"tv_state": 1},
+            "messages": [{"role": "system", "name": "brief", "content": "secret plans"}, {"role": "user", "content": "classify: great"}]}
+    out, removed = sec.strip_to_bare_request(body)
+    assert out == {"model": "vllm-sr/turbo", "messages": [{"role": "user", "content": "classify: great"}]}
+    assert set(removed) == {"brief", "tv_state", "exchanges", "metadata.tv_state", "messages[1]"}
+    assert "brief" in body and len(body["messages"]) == 2     # input untouched
+
+
+def test_virtual_model_parsing():
+    assert sec.parse_model("vllm-sr/private").implies_paid
+    assert sec.parse_model("vllm-sr/b/groq-x").pinned and sec.parse_model("vllm-sr/m/gpt-oss-120b").arg == "gpt-oss-120b"
+    assert sec.parse_model("vllm-sr/free-reason").kind == "free"
+    assert sec.parse_model("vllm-sr/nope") is None and sec.parse_model("local/qwen").kind == "endpoint"
+
+
+# =============================================================== tokenomics ========================================
+def test_o14_formula():
+    assert tk.o14_score(1.0, 100, 50.0, 0.0, 1.0) == pytest.approx(3.0)
+    assert tk.o14_score(1.0, 100, 50.0, 1.0, 1.0, lam=1.0) == pytest.approx(6.0)
+    assert tk.o14_score(1.0, 100, 50.0, 1.0, 0.5, lam=0.5) == pytest.approx(3.0 * 1.5 / 0.5)
+    assert tk.o14_score(1.0, 100, 0.0, 0.0, 0.0) == pytest.approx((1.0 + 100 / 1.0) / 0.05)      # tps and p_accept floors
+
+
+def test_load_live_handles_missing_malformed_stale_fresh(world):
+    cfg = world.cfg
+    cfg.live_json = world.tmp / "nope.json"
+    assert not tk.load_live(cfg).present
+    (world.tmp / "bad.json").write_text("{not json")
+    cfg.live_json = world.tmp / "bad.json"
+    assert not tk.load_live(cfg).present
+    (world.tmp / "nolanes.json").write_text(json.dumps({"lanes": []}))
+    cfg.live_json = world.tmp / "nolanes.json"
+    assert not tk.load_live(cfg).present
+    (world.tmp / "old.json").write_text(json.dumps(live_doc(minutes_ago=500, **LANES_OK)))
+    cfg.live_json = world.tmp / "old.json"
+    old = tk.load_live(cfg)
+    assert old.present and old.stale and old.age_min > 400
+    cfg.live_json = world.tmp / "live.json"
+    fresh = tk.load_live(cfg)
+    assert fresh.present and not fresh.stale and "claude2" in fresh.lanes
+
+
+def test_load_live_reads_guard_from_routing_json(world):
+    (world.tmp / "routing.json").write_text(json.dumps({"claude_seats": {"balance": {"weekly_guard_for_fable": 50.0, "live_stale_min": 5}}}))
+    world.cfg.routing_json = world.tmp / "routing.json"
+    live = tk.load_live(world.cfg)
+    assert live.weekly_guard == 50.0 and not live.stale
+    seat = ep("paid", lane="claude3")
+    assert not tk.burn_state(seat, live)["eligible"]        # 60% >= 50% guard
+
+
+def test_burn_state_paid(world):
+    live = tk.load_live(world.cfg)
+    ok = tk.burn_state(ep("paid", lane="claude2"), live)
+    assert ok["eligible"] and ok["burn_pace"] == 0.5 and ok["quota_headroom_pct"] == 60.0 and ok["pace_known"]
+    hard = tk.burn_state(ep("paid", lane="claude4"), live)
+    assert not hard["eligible"] and "hard-throttle" in hard["why"]
+    full = tk.burn_state(ep("paid", lane="claude"), live)
+    assert not full["eligible"] and "guard" in full["why"]
+    missing = tk.burn_state(ep("paid", lane="nope"), live)
+    assert missing["eligible"] and missing["burn_pace"] == tk.UNKNOWN_PACE and not missing["pace_known"]
+    stale = tk.load_live(Config(live_json=world.tmp / "absent.json"))
+    assert tk.burn_state(ep("paid", lane="claude2"), stale)["burn_pace"] == tk.UNKNOWN_PACE
+
+
+def test_rank_prefers_lower_burn_and_drops_ineligible(world):
+    live = tk.load_live(world.cfg)
+    same = dict(ttft_s=1.0, tps=50.0, p_accept=0.9)
+    cool, hot = ep("paid", id="paid/cool", lane="claude2", **same), ep("paid", id="paid/hot", lane="claude3", **same)
+    throttled = ep("paid", id="paid/t", lane="claude4", **same)
+    r = tk.rank([hot, throttled, cool], live, world.cfg)
+    assert [s.ep.id for s in r] == ["paid/cool", "paid/hot", "paid/t"]
+    assert r[0].score == pytest.approx(tk.o14_score(1.0, world.cfg.expected_out_tokens, 50.0, 0.5, 0.9, 1.0))
+    assert r[2].score == float("inf")
+    slow_sure = ep("local", id="local/slow", ttft_s=1.0, tps=50.0, p_accept=0.99)
+    fast_flaky = ep("local", id="local/flaky", ttft_s=1.0, tps=50.0, p_accept=0.2)
+    assert tk.rank([fast_flaky, slow_sure], live, world.cfg)[0].ep.id == "local/slow"
+
+
+def test_free_pressure_falls_with_headroom(world):
+    live = tk.load_live(world.cfg)
+    low, high = ep("sr_free", headroom_rpm=1.0), ep("sr_free", headroom_rpm=50.0)
+    assert tk.burn_state(low, live)["burn_pace"] > tk.burn_state(high, live)["burn_pace"]
+    blocked = ep("sr_free", headroom_rpm=0.0, blocked="429 daily")
+    assert not tk.burn_state(blocked, live)["eligible"]
+
+
+def test_pace_state_blocks_backends(world):
+    (world.tmp / "pace.json").write_text(json.dumps({"blocked": {"groq-gpt-oss-120b": {"until": time.time() + 600, "why": "daily 1000/1000"},
+                                                                  "nim": {"until": time.time() - 5, "why": "expired"}}}))
+    reg = Registry(world.cfg)
+    e = reg.get("vllm-sr/b/groq-gpt-oss-120b")
+    assert e.blocked == "daily 1000/1000" and e.headroom_rpm == 0.0
+    assert reg.get("vllm-sr/b/nim-nemotron-ultra").blocked is None       # expired block ignored
+    p = tk.plan_lanes(reg, tk.load_live(world.cfg), world.cfg, 4, 4, tier="T0", pinned=True)
+    assert "vllm-sr/b/groq-gpt-oss-120b" not in {l["endpoint"] for l in p["lanes"]}
+
+
+def test_plan_lanes_t0_includes_free_and_respects_models_count(world):
+    reg, live = Registry(world.cfg), tk.load_live(world.cfg)
+    p = tk.plan_lanes(reg, live, world.cfg, 6, 3, tier="T0", allow_paid=False, proxy_url="http://127.0.0.1:8749/v1")
+    assert p["ok"] and len(p["lanes"]) == 6 and len({l["endpoint"] for l in p["lanes"]}) == 3
+    assert all(l["kind"] != "paid" for l in p["lanes"])
+    l0 = p["lanes"][0]
+    assert l0["base_url"] == "http://127.0.0.1:8749/v1" and l0["headers"]["X-Privacy-Tier"] == "T0" and l0["headers"]["X-Allow-Paid"] == "false"
+    assert l0["est_ttft_s"] > 0 and "o14" in l0 and l0["rpm_budget"] is not None
+
+
+def test_plan_lanes_tier_rules(world):
+    reg, live = Registry(world.cfg), tk.load_live(world.cfg)
+    t1 = tk.plan_lanes(reg, live, world.cfg, 4, 2, tier="T1", allow_paid=True)
+    assert {l["kind"] for l in t1["lanes"]} <= {"paid", "local"} and any(l["kind"] == "paid" for l in t1["lanes"])
+    ids = {l["endpoint"] for l in t1["lanes"]}
+    assert "paid/claude4" not in ids and "paid/claude" not in ids and "paid/chatgpt" not in ids   # throttled, >=95%, unconfigured
+    assert any(s["endpoint"] == "paid/claude4" for s in t1["skipped"])
+    no_paid = tk.plan_lanes(reg, live, world.cfg, 2, tier="T1", allow_paid=False)
+    assert {l["kind"] for l in no_paid["lanes"]} == {"local"}
+    assert any(s["code"] == "paid_spill_blocked" for s in no_paid["skipped"])
+    t2 = tk.plan_lanes(reg, live, world.cfg, 3, tier="T2", allow_paid=True)
+    assert {l["kind"] for l in t2["lanes"]} == {"local"} and any("concurrency" in w for w in t2["warnings"])
+    t4 = tk.plan_lanes(reg, live, world.cfg, 3, tier="T4")
+    assert not t4["ok"] and t4["error"]["code"] == "secret_refused"
+    san = tk.plan_lanes(reg, live, world.cfg, 2, tier="T1", sanitized="local")
+    assert any(l["kind"] in ("sr_free", "boat") for l in san["lanes"]) and san["lanes"][0]["headers"]["X-Privacy-Sanitized"] == "local"
+
+
+def test_plan_lanes_pinned_and_family_and_stale(world):
+    reg = Registry(world.cfg)
+    live = tk.load_live(Config(live_json=world.tmp / "absent.json"))
+    pinned = tk.plan_lanes(reg, live, world.cfg, 3, 3, tier="T0", pinned=True)
+    assert all(l["pinned"] for l in pinned["lanes"]) and any("missing" in w for w in pinned["warnings"])
+    fam = tk.plan_lanes(reg, live, world.cfg, 1, 1, family="quality", tier="T0", pinned=True)
+    assert fam["lanes"][0]["endpoint"] == "boat/openrouter/baidu/ernie-x:free"          # only endpoint with a quality score wins
+    few = tk.plan_lanes(reg, live, world.cfg, 20, 20, tier="T0")
+    assert any("only" in w for w in few["warnings"])
+
+
+# =============================================================== AODL executor =====================================
+def sel(*ids):
+    return {"endpoints": list(ids)}
+
+
+B120, B20, ORU, LOC = "vllm-sr/b/groq-gpt-oss-120b", "vllm-sr/b/groq-gpt-oss-20b", "vllm-sr/b/or-nemotron-ultra", "local/qwen"
+
+
+def run_topo(w, doc):
+    reg, live = Registry(w.cfg), tk.load_live(w.cfg)
+    return ab.run(doc, reg, live, w.cfg)
+
+
+def branches(*ids):
+    return [{"op": "call", "id": f"c{i}", "select": {"endpoint": e}} for i, e in enumerate(ids)]
+
+
+def test_race_first_passing_wins_and_losers_are_cancelled(world):
+    world.sr.by_model = {B120: {"text": "fast answer", "delay": 0.05}, ORU: {"text": "slow answer", "delay": 3.0}}
+    t0 = time.monotonic()
+    out = run_topo(world, {"id": "r", "tier": "T0", "prompt": "q", "root": {"op": "race", "branches": branches(ORU, B120)}})
+    assert out["ok"] and out["output"] == "fast answer" and out["meta"]["winner"] == B120
+    assert time.monotonic() - t0 < 1.5 and out["elapsed"] < 1.5
+    assert world.sr.wait_aborted(1) == 1                                         # the loser's connection was torn down
+    assert out["meta"]["cancelled"] == ["c0"]
+
+
+def test_race_skips_empty_and_failed_replies(world):
+    world.sr.by_model = {B120: {"text": "   ", "delay": 0.0}, B20: {"status": 500, "delay": 0.0}, ORU: {"text": "real", "delay": 0.2}}
+    out = run_topo(world, {"tier": "T0", "prompt": "q", "root": {"op": "race", "branches": branches(B120, B20, ORU)}})
+    assert out["ok"] and out["output"] == "real"
+
+
+def test_race_accept_predicate_and_total_failure(world):
+    world.sr.by_model = {B120: {"text": "meh"}, B20: {"text": "FINAL: 42", "delay": 0.2}}
+    out = run_topo(world, {"tier": "T0", "prompt": "q", "root": {"op": "race", "accept": {"contains": "FINAL"}, "branches": branches(B120, B20)}})
+    assert out["output"] == "FINAL: 42"
+    world.sr.by_model = {B120: {"status": 503}, B20: {"status": 503}}
+    bad = run_topo(world, {"tier": "T0", "prompt": "q", "root": {"op": "race", "branches": branches(B120, B20)}})
+    assert not bad["ok"] and bad["error"].startswith("race_no_winner")
+
+
+def test_fanout_is_parallel_across_endpoints_and_returns_every_answer(world):
+    world.sr.by_model = {m: {"text": f"ans-{i}", "delay": 0.3} for i, m in enumerate((B120, B20, ORU))}
+    t0 = time.monotonic()
+    out = run_topo(world, {"tier": "T0", "prompt": "q", "root": {"op": "fanout", "branches": branches(B120, B20, ORU)}})
+    assert out["ok"] and time.monotonic() - t0 < 0.8 and world.sr.peak == 3
+    assert [o["text"] for o in out["outputs"] if o["ok"]].count("ans-0") == 1 and out["meta"] == {"answered": 3, "of": 3}
+    assert "ans-1" in out["output"] and "ans-2" in out["output"]
+
+
+def test_fanout_respects_per_provider_concurrency(world):
+    world.local.default["delay"] = 0.15
+    out = run_topo(world, {"tier": "T2", "prompt": "q", "root": {"op": "fanout", "branches": branches(LOC, LOC, LOC)}})
+    assert out["ok"] and world.local.peak == 1                                  # llama-server has one slot: lanes queue, never overlap
+    assert out["elapsed"] >= 0.4
+
+
+def test_fanout_min_ok(world):
+    world.sr.by_model = {B120: {"status": 500}, B20: {"text": "x"}, ORU: {"status": 500}}
+    doc = {"tier": "T0", "prompt": "q", "root": {"op": "fanout", "min_ok": 2, "branches": branches(B120, B20, ORU)}}
+    out = run_topo(world, doc)
+    assert not out["ok"] and "fanout_below_min_ok" in out["error"]
+    doc["root"]["min_ok"] = 1
+    assert run_topo(world, doc)["ok"]
+
+
+def test_quorum_k_of_n_agreement_cancels_the_rest(world):
+    world.sr.by_model = {B120: {"text": "Paris", "delay": 0.05}, B20: {"text": "paris.", "delay": 0.1}, ORU: {"text": "Lyon", "delay": 3.0}}
+    doc = {"tier": "T0", "prompt": "capital?", "root": {"op": "quorum", "k": 2, "branches": branches(B120, B20, ORU)}}
+    t0 = time.monotonic()
+    out = run_topo(world, doc)
+    assert out["ok"] and out["output"].lower().strip(".") == "paris" and out["meta"]["agreement"] == 2 and time.monotonic() - t0 < 1.5
+    assert world.sr.wait_aborted(1) == 1
+
+
+def test_quorum_not_reached_and_completion_mode(world):
+    world.sr.by_model = {B120: {"text": "a"}, B20: {"text": "b"}, ORU: {"text": "c"}}
+    doc = {"tier": "T0", "prompt": "q", "root": {"op": "quorum", "k": 2, "branches": branches(B120, B20, ORU)}}
+    bad = run_topo(world, doc)
+    assert not bad["ok"] and bad["error"].startswith("quorum_not_reached")
+    doc["root"]["agree"] = "completion"
+    assert run_topo(world, doc)["ok"]
+    doc["root"]["agree"] = "exact"
+    world.sr.by_model = {B120: {"text": "Yes"}, B20: {"text": "yes"}, ORU: {"text": "Yes"}}
+    assert run_topo(world, doc)["output"] == "Yes"
+
+
+def test_reducer_aggregates_fanout_on_a_higher_tier_node(world):
+    world.sr.by_model = {B120: {"text": "alpha"}, B20: {"text": "beta"}}
+    world.local.default["text"] = "FINAL"
+    doc = {"tier": "T0", "prompt": "summarize", "root": {"op": "reducer", "inputs": {"op": "fanout", "branches": branches(B120, B20)},
+                                                         "reducer": {"select": {"endpoint": LOC}}}}
+    out = run_topo(world, doc)
+    assert out["ok"] and out["output"] == "FINAL" and out["meta"]["reduced_by"] == LOC
+    sent = world.local.calls[0]["body"]["messages"][-1]["content"]
+    assert "alpha" in sent and "beta" in sent and "summarize" in sent and "Candidates" in sent
+
+
+def test_reducer_obeys_tier_rules_and_no_calls_happen_when_refused(world):
+    # T1 data: free branches are refused up front, so the reducer never sees partial output and nothing is sent anywhere.
+    doc = {"tier": "T1", "prompt": "q", "allow_paid": True,
+           "root": {"op": "reducer", "inputs": {"op": "fanout", "branches": branches(B120, B20)}, "reducer": {"select": {"endpoint": LOC}}}}
+    with pytest.raises(ab.TopologyError) as e:
+        run_topo(world, doc)
+    assert e.value.code == "tier_exceeds_lane" and e.value.status == 403 and total_calls(world) == 0
+    # a T0 fanout may be reduced by a paid node only when the topology opts in (O19)
+    ok = {"tier": "T0", "prompt": "q", "root": {"op": "reducer", "inputs": {"op": "fanout", "branches": branches(B120)},
+                                                "reducer": {"select": {"endpoint": "paid/claude2"}}}}
+    with pytest.raises(ab.TopologyError) as e2:
+        run_topo(world, ok)
+    assert e2.value.code == "paid_spill_blocked" and total_calls(world) == 0
+    out = run_topo(world, {**ok, "allow_paid": True})
+    assert out["ok"] and out["output"] == "paid-answer" and len(world.paid.calls) == 1
+
+
+def test_node_tier_can_raise_but_not_lower(world):
+    doc = {"tier": "T0", "prompt": "q", "root": {"op": "sequence", "steps": [
+        {"op": "call", "select": {"endpoint": B120}}, {"op": "call", "tier": "T2", "select": {"endpoint": B20}}]}}
+    with pytest.raises(ab.TopologyError) as e:
+        run_topo(world, doc)
+    assert e.value.code == "tier_exceeds_lane" and total_calls(world) == 0
+    doc2 = {"tier": "T2", "prompt": "q", "root": {"op": "call", "tier": "T0", "select": {"endpoint": B120}}}
+    with pytest.raises(ab.TopologyError):
+        run_topo(world, doc2)
+
+
+def test_topology_prompt_secret_is_refused_before_any_call(world):
+    with pytest.raises(ab.TopologyError) as e:
+        run_topo(world, {"tier": "T0", "prompt": f"use {FAKE_SK}", "root": {"op": "call", "select": {"endpoint": B120}}})
+    assert e.value.code == "secret_refused" and total_calls(world) == 0
+    with pytest.raises(ab.TopologyError) as e2:
+        run_topo(world, {"tier": "T0", "prompt": "q", "root": {"op": "call", "system": f"key {FAKE_AWS}", "select": {"endpoint": B120}}})
+    assert e2.value.code == "secret_refused"
+
+
+def test_council_and_sequence(world):
+    world.sr.by_model = {B120: {"text": "view-a"}, B20: {"text": "view-b"}}
+    world.local.default["text"] = "chair verdict"
+    out = run_topo(world, {"tier": "T0", "prompt": "decide", "root": {"op": "council", "members": branches(B120, B20), "chair": {"select": {"endpoint": LOC}}}})
+    assert out["ok"] and out["output"] == "chair verdict" and "view-a" in world.local.calls[0]["body"]["messages"][-1]["content"]
+    world.sr.by_model = {B120: {"text": "step-one"}, B20: {"text": "step-two"}}
+    seq = run_topo(world, {"tier": "T0", "prompt": "go", "root": {"op": "sequence", "steps": [
+        {"op": "call", "select": {"endpoint": B120}, "prompt": "{prompt}"},
+        {"op": "call", "select": {"endpoint": B20}, "prompt": "refine: {prev}"}]}})
+    assert seq["ok"] and seq["output"] == "step-two"
+    assert world.sr.calls[-1]["body"]["messages"][-1]["content"] == "refine: step-one"
+
+
+def test_selector_expansion_lanes_models_family_pinned(world):
+    reg, live = Registry(world.cfg), tk.load_live(world.cfg)
+    p = ab.plan({"tier": "T0", "prompt": "q", "root": {"op": "fanout", "select": {"lanes": 4, "models": 2, "pinned": True}}}, reg, live, world.cfg)
+    assert len(p.root.children) == 4 and all(c.eps[0].pinned for c in p.root.children) and p.calls() == 4
+    p2 = ab.plan({"tier": "T0", "prompt": "q", "root": {"op": "race", "select": {"models": ["gpt-oss-120b", "gpt-oss-20b"]}}}, reg, live, world.cfg)
+    assert len(p2.root.children) == 2
+    p3 = ab.plan({"tier": "T1", "prompt": "q", "root": {"op": "call"}}, reg, live, world.cfg)                  # default selector: tier-aware auto
+    assert p3.root.eps[0].kind == "local"
+
+
+def test_bounds_are_enforced(world):
+    reg, live = Registry(world.cfg), tk.load_live(world.cfg)
+    wide = {"tier": "T0", "prompt": "q", "root": {"op": "fanout", "branches": branches(*([B120] * 33))}}
+    with pytest.raises(ab.TopologyError) as e:
+        ab.plan(wide, reg, live, world.cfg)
+    assert e.value.code == "too_wide"
+    deep = {"op": "call", "select": {"endpoint": B120}}
+    for _ in range(10):
+        deep = {"op": "sequence", "steps": [deep]}
+    with pytest.raises(ab.TopologyError) as e2:
+        ab.plan({"tier": "T0", "root": deep}, reg, live, world.cfg)
+    assert e2.value.code == "too_deep"
+    with pytest.raises(ab.TopologyError):
+        ab.plan({"tier": "T0", "root": {"op": "quorum", "k": 5, "branches": branches(B120, B20)}}, reg, live, world.cfg)
+    with pytest.raises(ab.TopologyError):
+        ab.plan({"tier": "T0", "root": {"op": "spawn"}}, reg, live, world.cfg)
+
+
+def test_normalize_hotl_and_hermes_aodl_documents(world):
+    hotl = {"id": "h1", "prompt": "q", "constraints": {"tier": "T0"},
+            "intentGraph": {"nodes": [{"id": "a", "type": "executor", "endpoint": B120}, {"id": "b", "type": "model", "endpoint": B20},
+                                      {"id": "gate", "type": "humanGate"}], "edges": []},
+            "policies": {"kinds": ["race"], "fanIn": "quorum"}}
+    n = ab.normalize(hotl)
+    assert n["root"]["op"] == "race" and len(n["root"]["branches"]) == 2 and n["tier"] == "T0"
+    hotl["policies"]["kinds"] = ["fanout"]
+    assert ab.normalize(hotl)["root"]["op"] == "quorum"
+    hotl["policies"] = {"kinds": ["fanout"], "fanIn": "reducer"}
+    hotl["intentGraph"]["nodes"].append({"id": "synth", "type": "executor", "role": "reducer", "endpoint": LOC})
+    assert ab.normalize(hotl)["root"]["op"] == "reducer"
+    pat = ab.normalize({"pattern": "council", "tier": "T0", "prompt": "q", "lanes": [
+        {"role": "a", "endpoint": B120}, {"role": "b", "endpoint": B20}, {"role": "synth", "endpoint": LOC}]})
+    assert pat["root"]["op"] == "council" and len(pat["root"]["members"]) == 2
+    world.sr.by_model = {B120: {"text": "x"}, B20: {"text": "y"}}
+    assert run_topo(world, {"pattern": "fanout", "tier": "T0", "prompt": "q", "lanes": [{"endpoint": B120}, {"endpoint": B20}]})["ok"]
+    for bad in ({"pattern": "swarm"}, {"nothing": 1}, {"intentGraph": {"nodes": []}}):
+        with pytest.raises(ab.TopologyError):
+            ab.normalize(bad)
+
+
+# =============================================================== vllm-sr v0.5 compiler =============================
+def plan_of(w, doc):
+    return ab.plan(doc, Registry(w.cfg), tk.load_live(w.cfg), w.cfg)
+
+
+def test_compile_fanout_reducer_quorum_to_fusion(world):
+    p = plan_of(world, {"id": "demo", "tier": "T0", "prompt": "q", "root": {
+        "op": "reducer", "id": "red", "inputs": {"op": "fanout", "branches": branches(B120, B20)}, "reducer": {"select": {"endpoint": ORU}}}})
+    c = ab.compile_v05(p)
+    assert len(c["compiled"]) == 1 and c["compiled"][0]["algorithm"] == "fusion" and c["compiled"][0]["exact"]
+    rec = c["fragment"]["recipes"][0]
+    algo = rec["routing"]["decisions"][0]["algorithm"]
+    assert algo["fusion"]["model"] == "or-nemotron-ultra" and algo["fusion"]["analysis_models"] == ["groq-gpt-oss-120b", "groq-gpt-oss-20b"]
+    assert c["fragment"]["entrypoints"][0]["model_names"] == ["vllm-sr/fsr/demo-red"] and c["version"] == "0.5"
+    assert [m["model"] for m in rec["routing"]["decisions"][0]["modelRefs"]] == c["requires_models"]
+    q = ab.compile_v05(plan_of(world, {"id": "q", "tier": "T0", "prompt": "q", "root": {"op": "quorum", "id": "qq", "k": 2, "branches": branches(B120, B20, ORU)}}))
+    fz = q["fragment"]["recipes"][0]["routing"]["decisions"][0]["algorithm"]["fusion"]
+    assert fz["min_successful_responses"] == 2 and fz["quorum_failure_policy"] == "fail" and fz["max_concurrent"] == 3
+
+
+def test_compile_race_and_sequence_to_workflows_flagged_inexact(world):
+    r = ab.compile_v05(plan_of(world, {"id": "r", "tier": "T0", "prompt": "q", "root": {"op": "race", "id": "rc", "branches": branches(B120, B20)}}))
+    wf = r["fragment"]["recipes"][0]["routing"]["decisions"][0]["algorithm"]
+    assert wf["type"] == "workflows" and wf["workflows"]["max_parallel"] == 2 and wf["workflows"]["min_successful_responses"] == 1
+    assert not r["compiled"][0]["exact"] and "cancellation" in r["compiled"][0]["note"]
+    s = ab.compile_v05(plan_of(world, {"id": "s", "tier": "T0", "prompt": "q", "root": {"op": "sequence", "id": "sq", "steps": branches(B120, B20)}}))
+    assert s["fragment"]["recipes"][0]["routing"]["decisions"][0]["algorithm"]["workflows"]["max_parallel"] == 1
+
+
+def test_compile_skips_ineligible_subgraphs_with_reasons(world):
+    boat_id = "boat/openrouter/baidu/ernie-x:free"
+    c = ab.compile_v05(plan_of(world, {"id": "m", "tier": "T0", "prompt": "q", "root": {"op": "fanout", "id": "f", "branches": branches(B120, boat_id)}}))
+    assert not c["compiled"] and c["yaml"] == "" and "not a router free-pool backend" in c["studio"][0]["reasons"][0]
+    t1 = ab.compile_v05(plan_of(world, {"id": "t", "tier": "T1", "prompt": "q", "sanitized": "paid", "root": {"op": "fanout", "id": "f", "branches": branches(B120, B20)}}))
+    assert len(t1["compiled"]) == 1                               # attested-anonymized T1 is T0 for free lanes
+    t1b = ab.compile_v05(plan_of(world, {"id": "t2", "tier": "T1", "prompt": "q", "root": {"op": "call", "select": {"endpoint": LOC}}}))
+    assert not t1b["compiled"]
+
+
+def test_compile_mixed_topology_compiles_only_the_free_subtree(world):
+    c = ab.compile_v05(plan_of(world, {"id": "mx", "tier": "T0", "prompt": "q", "root": {
+        "op": "reducer", "id": "top", "inputs": {"op": "fanout", "id": "pan", "branches": branches(B120, B20)}, "reducer": {"select": {"endpoint": LOC}}}}))
+    assert [x["node"] for x in c["compiled"]] == ["pan"]
+    assert any(s["node"] == "top" and "local" in s["reasons"][0] for s in c["studio"])
+
+
+def test_emitted_yaml_is_well_formed(world):
+    c = ab.compile_v05(plan_of(world, {"id": "y", "tier": "T0", "prompt": "q", "root": {"op": "fanout", "id": "f", "branches": branches(B120, B20)}}))
+    y = c["yaml"]
+    assert y.startswith("# Functional SR") and "\nrecipes:\n  - name: fsr-y-f\n" in y and "type: fusion" in y and "conditions: []" in y
+    assert "- model: groq-gpt-oss-120b" in y and "include_analysis: true" in y and "\t" not in y
+    yaml = pytest.importorskip("yaml")                                    # Studio has no PyYAML; CI might
+    assert yaml.safe_load(y) == c["fragment"]
+
+
+def test_to_yaml_scalars():
+    out = ab.to_yaml({"a": True, "b": None, "c": "true", "d": "x: y", "e": 1.5, "f": [], "g": {}, "h": ["a", {"k": 1, "l": [1, 2]}], "i": "12"})
+    assert out.split("\n") == ['a: true', 'b: null', 'c: "true"', 'd: "x: y"', 'e: 1.5', 'f: []', 'g: {}', 'h:', '  - a', '  - k: 1', '    l:',
+                               '      - 1', '      - 2', 'i: "12"'] or "i: \"12\"" in out
+    assert "c: \"true\"" in out and "d: \"x: y\"" in out
+
+
+# =============================================================== HTTP: gate + proxy ================================
+def test_chat_t0_free_private_reaches_free_pool_with_metadata(world):
+    st, body, h = chat(world, "vllm-sr/free-private", "capital of France?", **{"X-Privacy-Tier": "T0"})
+    assert st == 200 and body["choices"][0]["message"]["content"] == "sr-answer"
+    sent = world.sr.calls[0]
+    assert sent["body"]["model"] == "vllm-sr/free" and "tier" not in sent["body"]
+    assert h["X-Functional-SR-Tier"] == "T0" and h["X-Functional-SR-Lane"] == "free-private" and h["X-Functional-SR-Kind"] == "sr_free"
+
+
+def test_chat_free_lane_refuses_higher_sensitivity_with_clean_403(world):
+    for model in ("vllm-sr/free-private", "vllm-sr/turbo", "vllm-sr/free", "vllm-sr/m/gpt-oss-120b", f"vllm-sr/b/groq-gpt-oss-120b"):
+        for tier in ("T1", "T2", "T3"):
+            st, body, _ = chat(world, model, "hi", **{"X-Privacy-Tier": tier})
+            assert st == 403, (model, tier)
+            e = body["error"]
+            assert e["type"] == "privacy_gate" and e["code"] == "tier_exceeds_lane" and e["tier"] == tier and "X-Privacy-Tier: T0" in e["message"]
+            assert "free" not in e["allowed_lanes"]
+    st, body, _ = chat(world, "vllm-sr/free-private", "hi")                       # undeclared == T1
+    assert st == 403 and body["error"]["classification"]["declared"] is None
+    assert total_calls(world) == 0
+
+
+def test_chat_content_scan_overrides_declared_t0(world):
+    st, body, _ = chat(world, "vllm-sr/free-private", "my email is bob@example.com", **{"X-Privacy-Tier": "T0"})
+    assert st == 403 and body["error"]["tier"] == "T2" and "email" in body["error"]["classification"]["markers"]
+    st, body, _ = chat(world, "vllm-sr/local", f"token {FAKE_SK}", **{"X-Privacy-Tier": "T0"})
+    assert st == 403 and body["error"]["code"] == "secret_refused" and total_calls(world) == 0
+
+
+def test_chat_local_lane_takes_t2_and_t3(world):
+    for tier in ("T2", "T3"):
+        st, body, h = chat(world, "vllm-sr/local", "my diary", **{"X-Privacy-Tier": tier})
+        assert st == 200 and body["choices"][0]["message"]["content"] == "local-answer" and h["X-Functional-SR-Kind"] == "local"
+    assert world.local.calls[0]["body"]["model"] == "qwen" and total_calls(world) == 2
+
+
+def test_chat_private_lane_is_paid_and_honors_o19(world):
+    st, body, h = chat(world, "vllm-sr/private", "plan my week", **{"X-Privacy-Tier": "T1"})
+    assert st == 200 and h["X-Functional-SR-Endpoint"] == "paid/claude2" and world.paid.calls[0]["headers"].get("X-Seat-Lane") == "claude2"
+    assert world.paid.calls[0]["body"]["model"] == "claude-x"                      # lowest burn pace seat wins O14
+    st, body, _ = chat(world, "vllm-sr/private", "plan my week", **{"X-Privacy-Tier": "T1", "X-Allow-Paid": "false"})
+    assert st == 403 and body["error"]["code"] == "paid_spill_blocked"
+    st, body, _ = chat(world, "vllm-sr/private", "x", **{"X-Privacy-Tier": "T2"})
+    assert st == 403 and body["error"]["code"] == "tier_exceeds_lane"
+    st, _, _ = chat(world, "paid/claude2", "x", **{"X-Privacy-Tier": "T1"})       # naming a seat without opting in never spills
+    assert st == 403
+
+
+def test_chat_auto_routes_by_tier_and_never_spills_paid_by_default(world):
+    st, _, h = chat(world, "vllm-sr/auto", "hello", **{"X-Privacy-Tier": "T0"})
+    assert st == 200 and h["X-Functional-SR-Kind"] != "paid"
+    st, _, h = chat(world, "vllm-sr/auto", "hello", **{"X-Privacy-Tier": "T1"})
+    assert st == 200 and h["X-Functional-SR-Kind"] == "local"
+    st, _, h = chat(world, "vllm-sr/auto", "hello", **{"X-Privacy-Tier": "T1", "X-Allow-Paid": "true"})
+    assert st == 200 and h["X-Functional-SR-Kind"] in ("paid", "local")
+    st, _, h = chat(world, "vllm-sr/auto", "hello", **{"X-Privacy-Tier": "T3", "X-Allow-Paid": "true"})
+    assert h["X-Functional-SR-Kind"] == "local"
+
+
+def test_chat_seat_unconfigured_is_503_not_a_leak(world):
+    st, body, _ = chat(world, "paid/chatgpt", "x", **{"X-Privacy-Tier": "T1", "X-Allow-Paid": "true"})
+    assert st == 503 and body["error"]["code"] == "seat_unconfigured"
+
+
+def test_chat_paid_models_through_sr_are_refused(world):
+    st, body, _ = chat(world, "vllm-sr/claude-opus-5-5", "x", **{"X-Privacy-Tier": "T0"})
+    assert st in (403, 404) and total_calls(world) == 0
+    st, body, _ = chat(world, "vllm-sr/m/claude-opus", "x", **{"X-Privacy-Tier": "T0"})
+    assert st == 403 and body["error"]["code"] == "paid_via_sr_forbidden" and total_calls(world) == 0
+
+
+def test_chat_google_models_refused_on_free_lanes(world):
+    st, body, _ = chat(world, "vllm-sr/m/gemini-3-pro", "x", **{"X-Privacy-Tier": "T0"})
+    assert st == 403 and body["error"]["code"] == "google_banned_on_free" and total_calls(world) == 0
+    st, body, _ = chat(world, "vllm-sr/b/nim-gemma-4-31b", "x", **{"X-Privacy-Tier": "T0"})
+    assert st == 403 and body["error"]["code"] == "google_banned_on_free"
+
+
+def test_chat_turbo_t0_strips_session_context(world):
+    body = {"model": "vllm-sr/turbo", "brief": "the user's calendar: dentist, contact bob@example.com", "tv_state": {"now": "x"}, "exchanges": ["a"],
+            "tier": "T0", "messages": [{"role": "user", "content": "label: great movie"}]}
+    st, out, h = call(world, "/v1/chat/completions", body)
+    assert st == 200 and h["X-Functional-SR-Stripped"] == "brief,tv_state,exchanges"
+    sent = world.sr.calls[0]["body"]
+    assert not {"brief", "tv_state", "exchanges", "tier"} & set(sent) and sent["messages"] == body["messages"] and sent["model"] == "vllm-sr/turbo"
+    # same body on a non-turbo free lane keeps the context in scope: the scan sees bob@example.com and the lane refuses
+    st, out, _ = call(world, "/v1/chat/completions", {**body, "model": "vllm-sr/free"})
+    assert st == 403 and out["error"]["tier"] == "T2"
+    assert len(world.sr.calls) == 1
+
+
+def test_chat_falls_over_on_retryable_errors_but_pinned_does_not(world):
+    world.sr.by_model = {"vllm-sr/free": {"status": 429}}
+    st, _, h = chat(world, "vllm-sr/free", "hi", **{"X-Privacy-Tier": "T0"})
+    assert st == 200 and h["X-Functional-SR-Kind"] == "boat" and h["X-Functional-SR-Attempts"] == "2"
+    world.sr.by_model = {B120: {"status": 429}}
+    st, body, _ = chat(world, "vllm-sr/b/groq-gpt-oss-120b", "hi", **{"X-Privacy-Tier": "T0"})
+    assert st == 429 and len(world.sr.calls) == 2                               # one attempt, no substitute host
+    world.sr.by_model = {"vllm-sr/free": {"status": 503}}
+    world.boat.default["status"] = 503
+    st, body, _ = chat(world, "vllm-sr/free", "hi", **{"X-Privacy-Tier": "T0"})
+    assert st == 503
+
+
+def test_chat_upstream_down_is_502_with_attempts(world):
+    world.cfg.local_url = "http://127.0.0.1:1/v1"
+    app = srv.App(world.cfg)
+    r = app.handle("POST", "/v1/chat/completions", {"X-Privacy-Tier": "T2"}, {"model": "vllm-sr/local", "messages": [{"role": "user", "content": "x"}]})
+    assert r.status == 502 and r.body["error"]["code"] == "upstream_unavailable" and r.body["error"]["attempts"][0]["endpoint"] == "local/qwen"
+
+
+def test_chat_input_validation(world):
+    assert call(world, "/v1/chat/completions", {"messages": []})[0] == 400
+    st, body, _ = chat(world, "vllm-sr/free", "x", **{"X-Privacy-Tier": "T9"})
+    assert st == 400 and body["error"]["code"] == "invalid_privacy_tier"
+    st, body, _ = chat(world, "no-such-thing", "x")
+    assert st == 403 or st == 404
+    assert chat(world, "vllm-sr/bogus", "x")[0] == 404
+    assert world.app.handle("GET", "/nope", {}, None).status == 404 and world.app.handle("DELETE", "/v1/models", {}, None).status == 405
+    assert world.app.handle("POST", "/v1/lanes", {}, ["not", "an", "object"]).status == 400
+
+
+def test_lanes_endpoint(world):
+    st, body, _ = call(world, "/v1/lanes", {"lanes": 6, "models": 3, "family": "quality", "tier": "T0", "pinned": True, "allow_paid": False})
+    assert st == 200 and len(body["lanes"]) == 6 and all(l["pinned"] and l["kind"] != "paid" for l in body["lanes"])
+    l = body["lanes"][0]
+    assert {"lane", "endpoint", "base_url", "request_model", "headers", "est_ttft_s", "rpm_budget", "quota_headroom_pct", "o14"} <= set(l)
+    st, body, _ = call(world, "/v1/lanes", {"lanes": 2, "tier": "T1", "allow_paid": True})
+    assert st == 200 and any(l["kind"] == "paid" and l["quota_headroom_pct"] is not None for l in body["lanes"])
+    st, body, _ = call(world, "/v1/lanes", {"lanes": 2, "tier": "T4"})
+    assert st == 403 and body["error"]["code"] == "secret_refused"
+    assert call(world, "/v1/lanes", {"lanes": 0})[0] == 400 and call(world, "/v1/lanes", {"lanes": "x"})[0] == 400
+    st, _, _ = call(world, "/v1/lanes", {"lanes": 2, "tier": "T9"})
+    assert st == 400
+    st, body, _ = call(world, "/v1/lanes", {"lanes": 3}, **{"X-Privacy-Tier": "T2"})
+    assert st == 200 and {l["kind"] for l in body["lanes"]} == {"local"}
+
+
+def test_lane_assignments_can_be_replayed_through_the_proxy(world):
+    _, plan, _ = call(world, "/v1/lanes", {"lanes": 2, "tier": "T0", "pinned": True})
+    for lane in plan["lanes"]:
+        st, _, h = chat(world, lane["request_model"], "ping", **lane["headers"])
+        assert st == 200 and h["X-Functional-SR-Endpoint"] == lane["endpoint"]
+
+
+def test_topology_endpoints(world):
+    world.sr.by_model = {B120: {"text": "one", "delay": 0.0}, B20: {"text": "two", "delay": 0.4}}
+    doc = {"id": "http", "tier": "T0", "prompt": "q", "root": {"op": "race", "branches": branches(B120, B20)}}
+    st, out, _ = call(world, "/v1/topology/run", {"topology": doc})
+    assert st == 200 and out["output"] == "one" and out["plan"]["calls"] == 2 and out["tier"] == "T0"
+    st, out, _ = call(world, "/v1/topology/compile", doc)
+    assert st == 200 and out["compiled"][0]["algorithm"] == "workflows" and "recipes:" in out["yaml"]
+    st, out, _ = call(world, "/v1/topology/run", {**doc, "tier": "T2"})
+    assert st == 403 and out["error"]["type"] == "topology_error"
+    st, out, _ = call(world, "/v1/topology/run", {k: v for k, v in doc.items() if k != "tier"}, **{"X-Privacy-Tier": "T0"})
+    assert st == 200                                                                # header supplies the tier
+    st, out, _ = call(world, "/v1/topology/run", {k: v for k, v in doc.items() if k != "tier"})
+    assert st == 403                                                                # undeclared == T1: free branches refused
+    assert call(world, "/v1/topology/run", {"root": {"op": "nope"}})[0] == 400
+
+
+def test_models_inventory_is_annotated(world):
+    r = world.app.handle("GET", "/v1/models", {}, None)
+    by_id = {m["id"]: m for m in r.body["data"]}
+    assert by_id["vllm-sr/local"]["tier"] == "T3" and by_id["vllm-sr/private"]["tier"] == "T1" and by_id["vllm-sr/free-private"]["tier"] == "T0"
+    e = by_id["vllm-sr/b/groq-gpt-oss-120b"]
+    assert e["tier"] == "T0" and e["endpoint_kind"] == "sr_free" and e["ttft_s"] == 0.3 and e["verified"] is True and e["tps"] is None and not e["measured"]
+    assert by_id["paid/claude2"]["tier"] == "T1" and by_id["paid/claude2"]["configured"] and not by_id["paid/chatgpt"]["configured"]
+    assert by_id["boat/openrouter/baidu/ernie-x:free"]["quality"] == 1.0 and by_id["local/qwen"]["tier"] == "T3"
+
+
+def test_health_reports_every_dependency(world):
+    world.cfg.local_url = "http://127.0.0.1:1/v1"                                  # nothing listens: reachability must say so
+    app = srv.App(world.cfg)
+    h = app.handle("GET", "/health", {}, None).body
+    assert h["control_plane"] == "up" and h["status"] == "degraded"
+    assert h["upstreams"]["mbp_live"]["ok"] and h["upstreams"]["boat"]["ok"] and not h["upstreams"]["local"]["ok"]
+    assert h["live_json"]["present"] and h["live_json"]["age_min"] < 5 and h["seats_configured"] == 4 and h["seats"] == 5
+    ok = srv.App(Config(**{**world.cfg.__dict__, "local_url": world.local.url})).handle("GET", "/health", {}, None).body
+    assert ok["status"] == "ok"
+    gone = srv.App(Config(**{**world.cfg.__dict__, "live_json": world.tmp / "gone.json"})).handle("GET", "/health", {}, None).body
+    assert gone["live_json"] == {"present": False, "age_min": None, "stale": True, "lanes": [], "source": ""}
+
+
+def test_missing_state_files_degrade_gracefully(tmp_path):
+    cfg = Config(host="127.0.0.1", port=0, live_json=tmp_path / "a", boat_best=tmp_path / "b", pool_json=tmp_path / "c", limits_json=tmp_path / "d",
+                 pace_json=tmp_path / "e", routing_json=None, seats=[], local_models=("qwen",))
+    reg = Registry(cfg)
+    assert {e.kind for e in reg.of_kind("sr_free", "boat", "local", "paid")} == {"local"}       # router cascades are always addressable
+    p = tk.plan_lanes(reg, tk.load_live(cfg), cfg, 2, tier="T0")
+    assert p["ok"] and any("missing" in w for w in p["warnings"])
+
+
+# =============================================================== HTTP: real sockets ================================
+@pytest.fixture
+def live_server(world):
+    s, app = srv.build_server(world.cfg, world.app)
+    threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    yield f"http://127.0.0.1:{world.cfg.port}"
+    s.shutdown()
+    s.server_close()
+
+
+def http(base, method, path, body=None, headers=None, raw=None):
+    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    req = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+def test_server_end_to_end_over_sockets(world, live_server):
+    st, _, raw = http(live_server, "GET", "/health")
+    assert st == 200 and json.loads(raw)["control_plane"] == "up"
+    st, _, raw = http(live_server, "GET", "/v1/models")
+    assert st == 200 and json.loads(raw)["object"] == "list"
+    st, h, raw = http(live_server, "POST", "/v1/chat/completions",
+                      {"model": "vllm-sr/free-private", "messages": [{"role": "user", "content": "hi"}]}, {"X-Privacy-Tier": "T0"})
+    assert st == 200 and json.loads(raw)["choices"][0]["message"]["content"] == "sr-answer" and h["X-Functional-SR-Endpoint"] == "vllm-sr/free"
+    st, _, raw = http(live_server, "POST", "/v1/chat/completions", {"model": "vllm-sr/free-private", "messages": []}, {"X-Privacy-Tier": "T2"})
+    assert st == 403 and json.loads(raw)["error"]["code"] == "tier_exceeds_lane"
+    st, _, raw = http(live_server, "POST", "/v1/lanes", {"lanes": 3, "tier": "T0"})
+    assert st == 200 and len(json.loads(raw)["lanes"]) == 3 and json.loads(raw)["lanes"][0]["base_url"] == live_server + "/v1"
+    assert http(live_server, "POST", "/v1/chat/completions", raw=b"{nope")[0] == 400
+    assert http(live_server, "GET", "/missing")[0] == 404
+
+
+def test_server_streams_sse_through(world, live_server):
+    world.sr.default["text"] = "streamed!"
+    req = urllib.request.Request(live_server + "/v1/chat/completions", method="POST", headers={"X-Privacy-Tier": "T0", "Content-Type": "application/json"},
+                                 data=json.dumps({"model": "vllm-sr/turbo", "stream": True, "messages": [{"role": "user", "content": "x"}]}).encode())
+    with urllib.request.urlopen(req, timeout=10) as r:
+        text = r.read().decode()
+        assert r.status == 200 and r.headers["X-Functional-SR-Lane"] == "turbo"
+    pieces = [json.loads(l[6:])["choices"][0]["delta"]["content"] for l in text.splitlines() if l.startswith("data: {")]
+    assert "".join(pieces) == "streamed!" and "[DONE]" in text
+
+
+def test_server_refuses_oversized_bodies_and_never_forwards_on_internal_error(world, live_server, monkeypatch):
+    world.cfg.max_body = 100
+    st, _, raw = http(live_server, "POST", "/v1/lanes", raw=b'{"pad": "' + b"x" * 500 + b'"}')
+    assert st == 413
+    world.cfg.max_body = 1 << 20
+    monkeypatch.setattr(sec, "classify", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    st, _, raw = http(live_server, "POST", "/v1/chat/completions", {"model": "vllm-sr/free", "messages": []}, {"X-Privacy-Tier": "T0"})
+    assert st == 500 and json.loads(raw)["error"]["code"] == "internal_error" and total_calls(world) == 0
+
+
+# =============================================================== upstream client + cli =============================
+def test_upstream_cancel_aborts_in_flight_call(world):
+    world.sr.default["delay"] = 5.0
+    e = Registry(world.cfg).get(B120)
+    tok = upstream.Cancel()
+    threading.Timer(0.2, tok.cancel).start()
+    t0 = time.monotonic()
+    r = upstream.chat(e, {"messages": []}, 10, tok)
+    assert r.error == "cancelled" and time.monotonic() - t0 < 2
+    assert upstream.chat(e, {"messages": []}, 10, tok).error == "cancelled"        # already-cancelled tokens never connect
+    child = tok.child()
+    assert child.cancelled
+
+
+def test_upstream_strips_control_fields_and_sets_model(world):
+    e = Registry(world.cfg).get(B120)
+    upstream.chat(e, {"messages": [], "tier": "T0", "allow_paid": True, "sanitized": "paid", "temperature": 0.1}, 5)
+    sent = world.sr.calls[0]["body"]
+    assert sent == {"messages": [], "temperature": 0.1, "model": B120}
+
+
+def test_cli_plist_and_classify(capsys, monkeypatch, tmp_path):
+    from functional_sr import cli
+    monkeypatch.setenv("FUNCTIONAL_SR_PORT", "9999")
+    assert cli.main(["plist", "--repo", "/opt/z0int"]) == 0
+    out = capsys.readouterr().out
+    assert "<string>/opt/z0int/deploy/vllm-sr</string>" in out and "<string>9999</string>" in out and "com.zer0.functional-sr" in out and "{{" not in out
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("reach me at a@b.co"))
+    assert cli.main(["classify", "--tier", "T0"]) == 0
+    assert json.loads(capsys.readouterr().out)["effective"] == "T2"
