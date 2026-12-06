@@ -14,6 +14,7 @@ def _no_live_state(monkeypatch, tmp_path):
     monkeypatch.setattr(fp, "POOL", tmp_path / "no-live-pool.json")
     monkeypatch.setattr(fp, "INVENTORY", tmp_path / "no-inventory")
     monkeypatch.setattr(fp, "CATALOGS", tmp_path / "no-catalogs.json")
+    monkeypatch.setattr(fp, "BOAT", tmp_path / "no-boat.json")
 
 GROQ_TPD = ("Rate limit reached for model `openai/gpt-oss-20b` in organization `org_x` service tier `on_demand` on "
             "tokens per day (TPD): Limit 200000, Used 199645, Requested 1234. Please try again in 7m12.5s.")
@@ -502,6 +503,7 @@ def _fake_provider():
                 self.send_header(k, v)
             self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
 
+    ThreadingHTTPServer.request_queue_size = 64  # default 5: macOS drops the SYNs of a 15-wide burst and the peak reads 6
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_port}", seen

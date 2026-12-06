@@ -14,6 +14,9 @@ export KUBECONFIG=${KUBECONFIG:-$HOME/.kube/k3s.yaml}
 VSR=${VSR:-$HOME/.local/share/vllm-sr/venv/bin/vllm-sr}
 ENV_EXEC=${ENV_EXEC:-/mnt/zer0models/workspace/zer0/oss/tools/dsh-env-exec.py}
 ENV_PY=${ENV_PY:-$HOME/.hermes/hermes-agent/venv/bin/python}
+# k3s node that holds the hostPath router binary and serves the NodePort. Default kept for the old cluster; on mbp
+# set VLLM_SR_NODE to that node's name (kubectl get nodes).
+VLLM_SR_NODE=${VLLM_SR_NODE:-groot}
 
 if [[ ! -f $CACHE/.patched ]]; then
   rm -rf "$CACHE.tmp" && mkdir -p "$CACHE.tmp"
@@ -46,11 +49,11 @@ sed -i -E "s/^  applyValuesRevision: .*/  applyValuesRevision: \"$REV\"/" "$CHAR
 # Patched router binary (build-router.sh), named by router.patch hash: a patch change without a rebuild refuses to deploy.
 ROUTER_BIN=${ROUTER_BIN:-$HOME/.local/lib/vllm-sr/router-e38f1fe7-$(sha256sum "$HERE/router.patch" | cut -c1-12)}
 [[ -x $ROUTER_BIN ]] || { echo "deploy refused: $ROUTER_BIN missing; run $HERE/build-router.sh" >&2; exit 1; }
-"$(dirname "$VSR")/python" - "$CHART/values.yaml" "$ROUTER_BIN" <<'PY'
+"$(dirname "$VSR")/python" - "$CHART/values.yaml" "$ROUTER_BIN" "$VLLM_SR_NODE" <<'PY'
 import pathlib, sys, yaml
-p, binary = pathlib.Path(sys.argv[1]), sys.argv[2]
+p, binary, node = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 v = yaml.safe_load(p.read_text())
-v["nodeSelector"] = {"kubernetes.io/hostname": "groot"}  # the hostPath binary lives on groot
+v["nodeSelector"] = {"kubernetes.io/hostname": node}  # the hostPath binary lives on this node
 v["extraVolumes"] = [{"name": "router-bin", "hostPath": {"path": binary, "type": "File"}}]
 v["extraVolumeMounts"] = [{"name": "router-bin", "mountPath": "/usr/local/bin/router", "readOnly": True}]
 p.write_text(yaml.safe_dump(v, sort_keys=False))
@@ -92,6 +95,6 @@ spec:
   selector: $(kubectl -n vllm-sr get svc semantic-router -o jsonpath='{.spec.selector}')
   ports: [{name: http, port: 8899, targetPort: 8899, nodePort: $NODEPORT}]
 YAML
-NODE_IP=$(kubectl get node groot -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+NODE_IP=$(kubectl get node "$VLLM_SR_NODE" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
 echo "router: http://$NODE_IP:$NODEPORT/v1  config revision: $REV"
 echo "hermes: hermes -p clean config set providers.vllm-sr.base_url http://$NODE_IP:$NODEPORT/v1"
