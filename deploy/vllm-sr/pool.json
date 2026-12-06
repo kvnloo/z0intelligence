@@ -22,14 +22,30 @@
    "tool_s": 2.5,
    "max_ok_tokens": 6000,
    "ctx_6000_s": 1.55,
-   "ctx_30000": 429
+   "ctx_30000": 429,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "nvidia/stepfun-ai/step-5-preview",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 6.34
+   }
   },
   {
    "name": "kilo-nemotron-3-ultra",
-   "tool_status": 429,
+   "tool_status": "boat-verified",
    "tool_call": false,
-   "tool_s": 0.25,
-   "error": "{\"error\":{\"code\":\"PROMOTION_MODEL_LIMIT_REACHED\",\"message\":\"Sign up for free to continue and explore 500 other models. Takes 2 minutes, no credit card required. Or come back later.\"},\"error_type\":\"rat"
+   "tool_s": 6.54,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 6.54
+   }
   },
   {
    "name": "or-nemotron-3-ultra",
@@ -39,7 +55,15 @@
    "max_ok_tokens": 100000,
    "ctx_6000_s": 1.04,
    "ctx_30000_s": 2.71,
-   "ctx_100000_s": 5.69
+   "ctx_100000_s": 5.69,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 8.56
+   }
   },
   {
    "name": "nim-nemotron-3-ultra",
@@ -49,7 +73,15 @@
    "max_ok_tokens": 100000,
    "ctx_6000_s": 1.77,
    "ctx_30000_s": 3.31,
-   "ctx_100000_s": 5.24
+   "ctx_100000_s": 5.24,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 7.66
+   }
   },
   {
    "name": "ovh-qwen3.5-397b",
@@ -60,10 +92,18 @@
   },
   {
    "name": "kilo-nemotron-3.5-super-vl",
-   "tool_status": 429,
+   "tool_status": "boat-verified",
    "tool_call": false,
-   "tool_s": 0.21,
-   "error": "{\"error\":{\"code\":\"PROMOTION_MODEL_LIMIT_REACHED\",\"message\":\"Sign up for free to continue and explore 500 other models. Takes 2 minutes, no credit card required. Or come back later.\"},\"error_type\":\"rat"
+   "tool_s": 3.24,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/nvidia/nemotron-3.5-super-vl:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 3.24
+   }
   },
   {
    "name": "or-nemotron-3.5-super-vl",
@@ -73,7 +113,15 @@
    "max_ok_tokens": 100000,
    "ctx_6000_s": 1.65,
    "ctx_30000_s": 2.74,
-   "ctx_100000_s": 7.7
+   "ctx_100000_s": 7.7,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 2.46
+   }
   },
   {
    "name": "kilo-dots-3-note",
@@ -133,14 +181,30 @@
    "max_ok_tokens": 100000,
    "ctx_6000_s": 0.61,
    "ctx_30000_s": 1.79,
-   "ctx_100000_s": 4.59
+   "ctx_100000_s": 4.59,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 5.1
+   }
   },
   {
    "name": "kilo-nemotron-3.5-lightning",
-   "tool_status": 429,
+   "tool_status": "boat-verified",
    "tool_call": false,
-   "tool_s": 0.19,
-   "error": "{\"error\":{\"code\":\"PROMOTION_MODEL_LIMIT_REACHED\",\"message\":\"Sign up for free to continue and explore 500 other models. Takes 2 minutes, no credit card required. Or come back later.\"},\"error_type\":\"rat"
+   "tool_s": 5.63,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/nvidia/nemotron-3.5-lightning:free",
+    "quality_hard": 1.0,
+    "reliability": 0.95,
+    "total_p50": 5.63
+   }
   },
   {
    "name": "or-nemotron-3.5-lightning",
@@ -150,7 +214,15 @@
    "max_ok_tokens": 100000,
    "ctx_6000_s": 1.4,
    "ctx_30000_s": 0.72,
-   "ctx_100000_s": 4.07
+   "ctx_100000_s": 4.07,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "openrouter/nvidia/nemotron-3.5-lightning:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 4.42
+   }
   },
   {
    "name": "kilo-north-mini-code",
@@ -185,7 +257,15 @@
    "max_ok_tokens": 100000,
    "ctx_6000_s": 0.94,
    "ctx_30000_s": 1.53,
-   "ctx_100000_s": 3.48
+   "ctx_100000_s": 3.48,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "quality_hard": 0.875,
+    "reliability": 0.95,
+    "total_p50": 2.85
+   }
   },
   {
    "name": "groq-gpt-oss-20b",
@@ -218,7 +298,15 @@
    "max_ok_tokens": 100000,
    "ctx_6000_s": 1.62,
    "ctx_30000_s": 2.82,
-   "ctx_100000_s": 3.75
+   "ctx_100000_s": 3.75,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "nvidia/minimaxai/minimax-m3.1-flash",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 10.1
+   }
   },
   {
    "name": "nim-mistral-large-4",
@@ -348,6 +436,156 @@
    "tool_call": false,
    "tool_s": 0.38,
    "error": "{\"error\":{\"message\":\"Your API key is invalid, expired, or revoked. Generate a new key at https://dash.llm7.io/#/api-keys\",\"type\":\"authentication_error\",\"param\":null,\"code\":\"invalid_api_key\"}}"
+  },
+  {
+   "name": "kilo-beam-contributor",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 1.65,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/reflection/beam-contributor",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 1.65
+   }
+  },
+  {
+   "name": "kilo-ernie-5.5-flash-preview",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 1.6,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/baidu/ernie-5.5-flash-preview:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 1.6
+   }
+  },
+  {
+   "name": "kilo-flint-v1.1",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 15.3,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/recursive/flint-v1.1:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 15.3
+   }
+  },
+  {
+   "name": "kilo-lfm-3-1.7b",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 3.48,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/liquid/lfm-3-1.7b:free",
+    "quality_hard": 1.0,
+    "reliability": 0.913,
+    "total_p50": 3.48
+   }
+  },
+  {
+   "name": "kilo-nemotron-nano-omni",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 2.91,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 2.91
+   }
+  },
+  {
+   "name": "kilo-tinsel-alpha",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 5.7,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "kilo/stealth/tinsel-alpha",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 5.7
+   }
+  },
+  {
+   "name": "nim-inkling-2-small",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 13.23,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "nvidia/thinkingmachines/inkling-2-small",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 13.23
+   }
+  },
+  {
+   "name": "nim-nemotron-3.5-super-vl-120b-a12b",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 3.4,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 3.4
+   }
+  },
+  {
+   "name": "nim-nemotron-nano-omni",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 3.04,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "nvidia/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 3.04
+   }
+  },
+  {
+   "name": "or-ernie-5.5-flash-preview",
+   "tool_status": "boat-verified",
+   "tool_call": false,
+   "tool_s": 1.53,
+   "boat_verified": true,
+   "boat": {
+    "cycle": "srfree-c00127",
+    "at": "2026-12-06T06:34:44Z",
+    "boat_model": "openrouter/baidu/ernie-5.5-flash-preview:free",
+    "quality_hard": 1.0,
+    "reliability": 1.0,
+    "total_p50": 1.53
+   }
   }
  ]
 }

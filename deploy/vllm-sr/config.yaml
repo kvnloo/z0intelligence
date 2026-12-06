@@ -36,20 +36,11 @@ entrypoints:
   - vllm-sr/m/nemotron-3-ultra
   recipe: m-nemotron-3-ultra
 - model_names:
-  - vllm-sr/m/dots-3-note
-  recipe: m-dots-3-note
-- model_names:
-  - vllm-sr/m/flint-v1
-  recipe: m-flint-v1
-- model_names:
   - vllm-sr/m/gpt-oss-120b
   recipe: m-gpt-oss-120b
 - model_names:
   - vllm-sr/m/nemotron-3.5-lightning
   recipe: m-nemotron-3.5-lightning
-- model_names:
-  - vllm-sr/m/xing4.0-29b
-  recipe: m-xing4.0-29b
 - model_names:
   - vllm-sr/m/qwen3.8-27b
   recipe: m-qwen3.8-27b
@@ -63,12 +54,6 @@ entrypoints:
   - vllm-sr/m/minimax-m3.1-flash
   recipe: m-minimax-m3.1-flash
 - model_names:
-  - vllm-sr/m/mistral-large-4
-  recipe: m-mistral-large-4
-- model_names:
-  - vllm-sr/m/laguna-xs-2.1
-  recipe: m-laguna-xs-2.1
-- model_names:
   - vllm-sr/m/command-a-reasoning
   recipe: m-command-a-reasoning
 - model_names:
@@ -81,14 +66,41 @@ entrypoints:
   - vllm-sr/m/glm-5.3
   recipe: m-glm-5.3
 - model_names:
+  - vllm-sr/m/beam-contributor
+  recipe: m-beam-contributor
+- model_names:
+  - vllm-sr/m/ernie-5.5-flash-preview
+  recipe: m-ernie-5.5-flash-preview
+- model_names:
+  - vllm-sr/m/flint-v1.1
+  recipe: m-flint-v1.1
+- model_names:
+  - vllm-sr/m/lfm-3-1.7b
+  recipe: m-lfm-3-1.7b
+- model_names:
+  - vllm-sr/m/tinsel-alpha
+  recipe: m-tinsel-alpha
+- model_names:
+  - vllm-sr/m/inkling-2-small
+  recipe: m-inkling-2-small
+- model_names:
+  - vllm-sr/m/nemotron-3.5-super-vl-120b-a12b
+  recipe: m-nemotron-3.5-super-vl-120b-a12b
+- model_names:
   - vllm-sr/m/qwen3-8b
   recipe: m-qwen3-8b
 - model_names:
   - vllm-sr/b/nim-step-5-preview
   recipe: b-nim-step-5-preview
 - model_names:
+  - vllm-sr/b/kilo-nemotron-3.5-super-vl
+  recipe: b-kilo-nemotron-3.5-super-vl
+- model_names:
   - vllm-sr/b/or-nemotron-3.5-super-vl
   recipe: b-or-nemotron-3.5-super-vl
+- model_names:
+  - vllm-sr/b/kilo-nemotron-3-ultra
+  recipe: b-kilo-nemotron-3-ultra
 - model_names:
   - vllm-sr/b/or-nemotron-3-ultra
   recipe: b-or-nemotron-3-ultra
@@ -96,23 +108,17 @@ entrypoints:
   - vllm-sr/b/nim-nemotron-3-ultra
   recipe: b-nim-nemotron-3-ultra
 - model_names:
-  - vllm-sr/b/or-dots-3-note
-  recipe: b-or-dots-3-note
-- model_names:
-  - vllm-sr/b/or-flint-v1
-  recipe: b-or-flint-v1
-- model_names:
   - vllm-sr/b/groq-gpt-oss-120b
   recipe: b-groq-gpt-oss-120b
 - model_names:
   - vllm-sr/b/nim-nemotron-3.5-lightning
   recipe: b-nim-nemotron-3.5-lightning
 - model_names:
+  - vllm-sr/b/kilo-nemotron-3.5-lightning
+  recipe: b-kilo-nemotron-3.5-lightning
+- model_names:
   - vllm-sr/b/or-nemotron-3.5-lightning
   recipe: b-or-nemotron-3.5-lightning
-- model_names:
-  - vllm-sr/b/or-xing4.0-29b
-  recipe: b-or-xing4.0-29b
 - model_names:
   - vllm-sr/b/groq-qwen3.8-27b
   recipe: b-groq-qwen3.8-27b
@@ -126,12 +132,6 @@ entrypoints:
   - vllm-sr/b/nim-minimax-m3.1-flash
   recipe: b-nim-minimax-m3.1-flash
 - model_names:
-  - vllm-sr/b/nim-mistral-large-4
-  recipe: b-nim-mistral-large-4
-- model_names:
-  - vllm-sr/b/nim-laguna-xs-2.1
-  recipe: b-nim-laguna-xs-2.1
-- model_names:
   - vllm-sr/b/cohere-command-a-reasoning
   recipe: b-cohere-command-a-reasoning
 - model_names:
@@ -143,6 +143,36 @@ entrypoints:
 - model_names:
   - vllm-sr/b/samba-glm-5.3
   recipe: b-samba-glm-5.3
+- model_names:
+  - vllm-sr/b/kilo-beam-contributor
+  recipe: b-kilo-beam-contributor
+- model_names:
+  - vllm-sr/b/kilo-ernie-5.5-flash-preview
+  recipe: b-kilo-ernie-5.5-flash-preview
+- model_names:
+  - vllm-sr/b/kilo-flint-v1.1
+  recipe: b-kilo-flint-v1.1
+- model_names:
+  - vllm-sr/b/kilo-lfm-3-1.7b
+  recipe: b-kilo-lfm-3-1.7b
+- model_names:
+  - vllm-sr/b/kilo-nemotron-nano-omni
+  recipe: b-kilo-nemotron-nano-omni
+- model_names:
+  - vllm-sr/b/kilo-tinsel-alpha
+  recipe: b-kilo-tinsel-alpha
+- model_names:
+  - vllm-sr/b/nim-inkling-2-small
+  recipe: b-nim-inkling-2-small
+- model_names:
+  - vllm-sr/b/nim-nemotron-3.5-super-vl-120b-a12b
+  recipe: b-nim-nemotron-3.5-super-vl-120b-a12b
+- model_names:
+  - vllm-sr/b/nim-nemotron-nano-omni
+  recipe: b-nim-nemotron-nano-omni
+- model_names:
+  - vllm-sr/b/or-ernie-5.5-flash-preview
+  recipe: b-or-ernie-5.5-flash-preview
 - model_names:
   - vllm-sr/b/local-qwen3-8b
   recipe: b-local-qwen3-8b
@@ -165,51 +195,66 @@ recipes:
         use_reasoning: false
       - model: groq-gpt-oss-120b
         use_reasoning: false
-        weight: 44.558
       - model: groq-gpt-oss-20b
         use_reasoning: false
-        weight: 34.276
       - model: cohere-command-a-plus
         use_reasoning: false
       - model: cohere-north-mini-code
         use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
-        weight: 15.601
+        weight: 2.741
       - model: nim-nemotron-3-ultra
-        use_reasoning: false
-      - model: nim-laguna-xs-2.1
-        use_reasoning: false
-      - model: nim-mistral-large-4
         use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
       - model: cohere-command-a-reasoning
         use_reasoning: false
-      - model: or-dots-3-note
-        use_reasoning: false
-      - model: or-flint-v1
-        use_reasoning: false
       - model: or-nemotron-3-ultra
         use_reasoning: false
       - model: or-nemotron-nano-omni
-        use_reasoning: false
-      - model: or-xing4.0-29b
         use_reasoning: false
       - model: nim-minimax-m3.1-flash
         use_reasoning: false
       - model: nim-step-5-preview
         use_reasoning: false
+        weight: 2.031
       - model: nim-nemotron-3.5-lightning
         use_reasoning: false
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
+      - model: kilo-nemotron-3-ultra
+        use_reasoning: false
+      - model: kilo-nemotron-3.5-lightning
+        use_reasoning: false
       - model: samba-glm-5.3
+        use_reasoning: false
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
         use_reasoning: false
       - &id001
         model: local-qwen3-8b
         use_reasoning: false
       fallback:
         enabled: true
-        max_attempts: 21
+        max_attempts: 29
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: &id002
@@ -244,44 +289,33 @@ recipes:
       modelRefs:
       - model: nim-step-5-preview
         use_reasoning: false
-        weight: 8.356
+        weight: 8.755
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
-        weight: 6.5
-      - model: nim-nemotron-3.5-lightning
+        weight: 3.213
+      - model: kilo-nemotron-3-ultra
         use_reasoning: false
-        weight: 10.0
       - model: or-nemotron-3-ultra
         use_reasoning: false
-        weight: 6.5
       - model: nim-nemotron-3-ultra
         use_reasoning: false
-        weight: 9.75
-      - model: or-dots-3-note
-        use_reasoning: false
-        weight: 6.5
       - model: groq-gpt-oss-120b
         use_reasoning: false
-        weight: 26.34
-      - model: groq-gpt-oss-20b
+      - model: nim-nemotron-3.5-lightning
         use_reasoning: false
-        weight: 26.34
-      - model: nim-minimax-m3.1-flash
-        use_reasoning: false
-        weight: 7.291
-      - model: groq-qwen3.8-27b
-        use_reasoning: false
-      - model: or-xing4.0-29b
-        use_reasoning: false
-      - model: or-flint-v1
+      - model: kilo-nemotron-3.5-lightning
         use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
+      - model: groq-qwen3.8-27b
+        use_reasoning: false
       - model: or-nemotron-nano-omni
         use_reasoning: false
-      - model: nim-mistral-large-4
+      - model: groq-gpt-oss-20b
         use_reasoning: false
-      - model: nim-laguna-xs-2.1
+      - model: nim-minimax-m3.1-flash
         use_reasoning: false
       - model: cohere-command-a-reasoning
         use_reasoning: false
@@ -291,10 +325,30 @@ recipes:
         use_reasoning: false
       - model: samba-glm-5.3
         use_reasoning: false
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
       - *id001
       fallback:
         enabled: true
-        max_attempts: 21
+        max_attempts: 29
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -314,44 +368,33 @@ recipes:
       modelRefs: &id007
       - model: nim-step-5-preview
         use_reasoning: false
-        weight: 9.75
+        weight: 8.755
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
-        weight: 6.5
-      - model: nim-nemotron-3.5-lightning
+        weight: 3.213
+      - model: kilo-nemotron-3-ultra
         use_reasoning: false
-        weight: 10.0
       - model: or-nemotron-3-ultra
         use_reasoning: false
-        weight: 6.5
       - model: nim-nemotron-3-ultra
         use_reasoning: false
-        weight: 9.75
-      - model: or-dots-3-note
-        use_reasoning: false
-        weight: 6.5
       - model: groq-gpt-oss-120b
         use_reasoning: false
-        weight: 26.34
-      - model: groq-gpt-oss-20b
+      - model: nim-nemotron-3.5-lightning
         use_reasoning: false
-        weight: 26.34
-      - model: nim-minimax-m3.1-flash
-        use_reasoning: false
-        weight: 7.006
-      - model: groq-qwen3.8-27b
-        use_reasoning: false
-      - model: or-xing4.0-29b
-        use_reasoning: false
-      - model: or-flint-v1
+      - model: kilo-nemotron-3.5-lightning
         use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
+      - model: groq-qwen3.8-27b
+        use_reasoning: false
       - model: or-nemotron-nano-omni
         use_reasoning: false
-      - model: nim-mistral-large-4
+      - model: groq-gpt-oss-20b
         use_reasoning: false
-      - model: nim-laguna-xs-2.1
+      - model: nim-minimax-m3.1-flash
         use_reasoning: false
       - model: cohere-command-a-reasoning
         use_reasoning: false
@@ -361,10 +404,30 @@ recipes:
         use_reasoning: false
       - model: samba-glm-5.3
         use_reasoning: false
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
       - *id001
       fallback:
         enabled: true
-        max_attempts: 21
+        max_attempts: 29
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -384,42 +447,33 @@ recipes:
       modelRefs:
       - model: nim-step-5-preview
         use_reasoning: false
-        weight: 9.75
+        weight: 8.755
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
-        weight: 6.5
-      - model: nim-nemotron-3.5-lightning
+        weight: 3.213
+      - model: kilo-nemotron-3-ultra
         use_reasoning: false
-        weight: 10.0
       - model: or-nemotron-3-ultra
         use_reasoning: false
-        weight: 6.5
       - model: nim-nemotron-3-ultra
         use_reasoning: false
-        weight: 9.75
-      - model: or-dots-3-note
-        use_reasoning: false
-        weight: 6.5
-      - model: nim-minimax-m3.1-flash
-        use_reasoning: false
-        weight: 7.207
       - model: groq-gpt-oss-120b
         use_reasoning: false
-      - model: groq-gpt-oss-20b
+      - model: nim-nemotron-3.5-lightning
         use_reasoning: false
-      - model: groq-qwen3.8-27b
-        use_reasoning: false
-      - model: or-xing4.0-29b
-        use_reasoning: false
-      - model: or-flint-v1
+      - model: kilo-nemotron-3.5-lightning
         use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
+      - model: groq-qwen3.8-27b
+        use_reasoning: false
       - model: or-nemotron-nano-omni
         use_reasoning: false
-      - model: nim-mistral-large-4
+      - model: groq-gpt-oss-20b
         use_reasoning: false
-      - model: nim-laguna-xs-2.1
+      - model: nim-minimax-m3.1-flash
         use_reasoning: false
       - model: cohere-command-a-reasoning
         use_reasoning: false
@@ -429,10 +483,30 @@ recipes:
         use_reasoning: false
       - model: samba-glm-5.3
         use_reasoning: false
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
       - *id001
       fallback:
         enabled: true
-        max_attempts: 21
+        max_attempts: 29
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -452,43 +526,33 @@ recipes:
       modelRefs: &id005
       - model: nim-step-5-preview
         use_reasoning: false
-        weight: 10.829
+        weight: 8.755
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
-        weight: 6.5
-      - model: nim-nemotron-3.5-lightning
+        weight: 3.213
+      - model: kilo-nemotron-3-ultra
         use_reasoning: false
-        weight: 13.333
       - model: or-nemotron-3-ultra
         use_reasoning: false
-        weight: 6.5
       - model: nim-nemotron-3-ultra
         use_reasoning: false
-        weight: 13.0
-      - model: or-dots-3-note
-        use_reasoning: false
-        weight: 6.5
       - model: groq-gpt-oss-120b
         use_reasoning: false
-        weight: 26.34
-      - model: groq-gpt-oss-20b
+      - model: nim-nemotron-3.5-lightning
         use_reasoning: false
-        weight: 26.34
-      - model: groq-qwen3.8-27b
-        use_reasoning: false
-      - model: nim-minimax-m3.1-flash
-        use_reasoning: false
-      - model: or-xing4.0-29b
-        use_reasoning: false
-      - model: or-flint-v1
+      - model: kilo-nemotron-3.5-lightning
         use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
+      - model: groq-qwen3.8-27b
+        use_reasoning: false
       - model: or-nemotron-nano-omni
         use_reasoning: false
-      - model: nim-mistral-large-4
+      - model: groq-gpt-oss-20b
         use_reasoning: false
-      - model: nim-laguna-xs-2.1
+      - model: nim-minimax-m3.1-flash
         use_reasoning: false
       - model: cohere-command-a-reasoning
         use_reasoning: false
@@ -498,10 +562,30 @@ recipes:
         use_reasoning: false
       - model: samba-glm-5.3
         use_reasoning: false
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
       - *id001
       fallback:
         enabled: true
-        max_attempts: 21
+        max_attempts: 29
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -521,44 +605,33 @@ recipes:
       modelRefs: &id004
       - model: nim-step-5-preview
         use_reasoning: false
-        weight: 9.75
+        weight: 8.755
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
-        weight: 6.5
-      - model: nim-nemotron-3.5-lightning
+        weight: 3.213
+      - model: kilo-nemotron-3-ultra
         use_reasoning: false
-        weight: 10.0
       - model: or-nemotron-3-ultra
         use_reasoning: false
-        weight: 6.5
       - model: nim-nemotron-3-ultra
         use_reasoning: false
-        weight: 9.75
-      - model: or-dots-3-note
-        use_reasoning: false
-        weight: 6.5
       - model: groq-gpt-oss-120b
         use_reasoning: false
-        weight: 26.34
-      - model: groq-gpt-oss-20b
+      - model: nim-nemotron-3.5-lightning
         use_reasoning: false
-        weight: 26.34
-      - model: nim-minimax-m3.1-flash
-        use_reasoning: false
-        weight: 8.41
-      - model: or-xing4.0-29b
-        use_reasoning: false
-      - model: groq-qwen3.8-27b
-        use_reasoning: false
-      - model: or-flint-v1
+      - model: kilo-nemotron-3.5-lightning
         use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
+      - model: groq-qwen3.8-27b
+        use_reasoning: false
       - model: or-nemotron-nano-omni
         use_reasoning: false
-      - model: nim-mistral-large-4
+      - model: groq-gpt-oss-20b
         use_reasoning: false
-      - model: nim-laguna-xs-2.1
+      - model: nim-minimax-m3.1-flash
         use_reasoning: false
       - model: cohere-command-a-reasoning
         use_reasoning: false
@@ -568,10 +641,30 @@ recipes:
         use_reasoning: false
       - model: samba-glm-5.3
         use_reasoning: false
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
       - *id001
       fallback:
         enabled: true
-        max_attempts: 21
+        max_attempts: 29
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -591,44 +684,33 @@ recipes:
       modelRefs: &id006
       - model: nim-step-5-preview
         use_reasoning: false
-        weight: 9.75
+        weight: 8.755
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
-        weight: 5.415
-      - model: nim-nemotron-3.5-lightning
+        weight: 3.213
+      - model: kilo-nemotron-3-ultra
         use_reasoning: false
-        weight: 10.0
-      - model: groq-gpt-oss-120b
-        use_reasoning: false
-        weight: 26.34
-      - model: groq-gpt-oss-20b
-        use_reasoning: false
-        weight: 26.34
       - model: or-nemotron-3-ultra
         use_reasoning: false
-        weight: 5.415
       - model: nim-nemotron-3-ultra
         use_reasoning: false
-        weight: 8.122
-      - model: or-dots-3-note
+      - model: groq-gpt-oss-120b
         use_reasoning: false
-        weight: 5.415
-      - model: nim-minimax-m3.1-flash
+      - model: nim-nemotron-3.5-lightning
         use_reasoning: false
-        weight: 7.207
-      - model: groq-qwen3.8-27b
-        use_reasoning: false
-      - model: or-xing4.0-29b
-        use_reasoning: false
-      - model: or-flint-v1
+      - model: kilo-nemotron-3.5-lightning
         use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
+      - model: groq-qwen3.8-27b
+        use_reasoning: false
       - model: or-nemotron-nano-omni
         use_reasoning: false
-      - model: nim-mistral-large-4
+      - model: groq-gpt-oss-20b
         use_reasoning: false
-      - model: nim-laguna-xs-2.1
+      - model: nim-minimax-m3.1-flash
         use_reasoning: false
       - model: cohere-command-a-reasoning
         use_reasoning: false
@@ -638,10 +720,30 @@ recipes:
         use_reasoning: false
       - model: samba-glm-5.3
         use_reasoning: false
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
       - *id001
       fallback:
         enabled: true
-        max_attempts: 21
+        max_attempts: 29
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -682,12 +784,14 @@ recipes:
       algorithm:
         type: random
       modelRefs:
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
       - model: or-nemotron-3.5-super-vl
         use_reasoning: false
         weight: 20.0
       fallback:
         enabled: true
-        max_attempts: 1
+        max_attempts: 2
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -705,6 +809,8 @@ recipes:
       algorithm:
         type: random
       modelRefs:
+      - model: kilo-nemotron-3-ultra
+        use_reasoning: false
       - model: or-nemotron-3-ultra
         use_reasoning: false
         weight: 20.0
@@ -713,53 +819,7 @@ recipes:
         weight: 40.0
       fallback:
         enabled: true
-        max_attempts: 2
-        per_attempt_timeout: 120s
-        total_timeout: 600s
-        retryable_status_codes: *id002
-- name: m-dots-3-note
-  description: dots-3-note on any of its free hosts.
-  routing:
-    decisions:
-    - name: m-dots-3-note
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: or-dots-3-note
-        use_reasoning: false
-        weight: 20.0
-      fallback:
-        enabled: true
-        max_attempts: 1
-        per_attempt_timeout: 120s
-        total_timeout: 600s
-        retryable_status_codes: *id002
-- name: m-flint-v1
-  description: flint-v1 on any of its free hosts.
-  routing:
-    decisions:
-    - name: m-flint-v1
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: or-flint-v1
-        use_reasoning: false
-        weight: 20.0
-      fallback:
-        enabled: true
-        max_attempts: 1
+        max_attempts: 3
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -803,35 +863,14 @@ recipes:
       - model: nim-nemotron-3.5-lightning
         use_reasoning: false
         weight: 40.0
+      - model: kilo-nemotron-3.5-lightning
+        use_reasoning: false
       - model: or-nemotron-3.5-lightning
         use_reasoning: false
         weight: 20.0
       fallback:
         enabled: true
-        max_attempts: 2
-        per_attempt_timeout: 120s
-        total_timeout: 600s
-        retryable_status_codes: *id002
-- name: m-xing4.0-29b
-  description: xing4.0-29b on any of its free hosts.
-  routing:
-    decisions:
-    - name: m-xing4.0-29b
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: or-xing4.0-29b
-        use_reasoning: false
-        weight: 20.0
-      fallback:
-        enabled: true
-        max_attempts: 1
+        max_attempts: 3
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -875,9 +914,14 @@ recipes:
       - model: or-nemotron-nano-omni
         use_reasoning: false
         weight: 20.0
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+        weight: 40.0
       fallback:
         enabled: true
-        max_attempts: 1
+        max_attempts: 3
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
@@ -919,52 +963,6 @@ recipes:
         type: random
       modelRefs:
       - model: nim-minimax-m3.1-flash
-        use_reasoning: false
-        weight: 40.0
-      fallback:
-        enabled: true
-        max_attempts: 1
-        per_attempt_timeout: 120s
-        total_timeout: 600s
-        retryable_status_codes: *id002
-- name: m-mistral-large-4
-  description: mistral-large-4 on any of its free hosts.
-  routing:
-    decisions:
-    - name: m-mistral-large-4
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: nim-mistral-large-4
-        use_reasoning: false
-        weight: 40.0
-      fallback:
-        enabled: true
-        max_attempts: 1
-        per_attempt_timeout: 120s
-        total_timeout: 600s
-        retryable_status_codes: *id002
-- name: m-laguna-xs-2.1
-  description: laguna-xs-2.1 on any of its free hosts.
-  routing:
-    decisions:
-    - name: m-laguna-xs-2.1
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: nim-laguna-xs-2.1
         use_reasoning: false
         weight: 40.0
       fallback:
@@ -1065,6 +1063,165 @@ recipes:
         per_attempt_timeout: 120s
         total_timeout: 600s
         retryable_status_codes: *id002
+- name: m-beam-contributor
+  description: beam-contributor on any of its free hosts.
+  routing:
+    decisions:
+    - name: m-beam-contributor
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      fallback:
+        enabled: true
+        max_attempts: 1
+        per_attempt_timeout: 120s
+        total_timeout: 600s
+        retryable_status_codes: *id002
+- name: m-ernie-5.5-flash-preview
+  description: ernie-5.5-flash-preview on any of its free hosts.
+  routing:
+    decisions:
+    - name: m-ernie-5.5-flash-preview
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
+        weight: 20.0
+      fallback:
+        enabled: true
+        max_attempts: 2
+        per_attempt_timeout: 120s
+        total_timeout: 600s
+        retryable_status_codes: *id002
+- name: m-flint-v1.1
+  description: flint-v1.1 on any of its free hosts.
+  routing:
+    decisions:
+    - name: m-flint-v1.1
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      fallback:
+        enabled: true
+        max_attempts: 1
+        per_attempt_timeout: 120s
+        total_timeout: 600s
+        retryable_status_codes: *id002
+- name: m-lfm-3-1.7b
+  description: lfm-3-1.7b on any of its free hosts.
+  routing:
+    decisions:
+    - name: m-lfm-3-1.7b
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      fallback:
+        enabled: true
+        max_attempts: 1
+        per_attempt_timeout: 120s
+        total_timeout: 600s
+        retryable_status_codes: *id002
+- name: m-tinsel-alpha
+  description: tinsel-alpha on any of its free hosts.
+  routing:
+    decisions:
+    - name: m-tinsel-alpha
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      fallback:
+        enabled: true
+        max_attempts: 1
+        per_attempt_timeout: 120s
+        total_timeout: 600s
+        retryable_status_codes: *id002
+- name: m-inkling-2-small
+  description: inkling-2-small on any of its free hosts.
+  routing:
+    decisions:
+    - name: m-inkling-2-small
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: nim-inkling-2-small
+        use_reasoning: false
+        weight: 40.0
+      fallback:
+        enabled: true
+        max_attempts: 1
+        per_attempt_timeout: 120s
+        total_timeout: 600s
+        retryable_status_codes: *id002
+- name: m-nemotron-3.5-super-vl-120b-a12b
+  description: nemotron-3.5-super-vl-120b-a12b on any of its free hosts.
+  routing:
+    decisions:
+    - name: m-nemotron-3.5-super-vl-120b-a12b
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+        weight: 40.0
+      fallback:
+        enabled: true
+        max_attempts: 1
+        per_attempt_timeout: 120s
+        total_timeout: 600s
+        retryable_status_codes: *id002
 - name: m-qwen3-8b
   description: qwen3-8b on any of its free hosts.
   routing:
@@ -1106,6 +1263,24 @@ recipes:
         use_reasoning: false
       fallback:
         enabled: false
+- name: b-kilo-nemotron-3.5-super-vl
+  description: kilo-nemotron-3.5-super-vl only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-nemotron-3.5-super-vl
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-nemotron-3.5-super-vl
+        use_reasoning: false
+      fallback:
+        enabled: false
 - name: b-or-nemotron-3.5-super-vl
   description: or-nemotron-3.5-super-vl only, no fallback.
   routing:
@@ -1121,6 +1296,24 @@ recipes:
         type: random
       modelRefs:
       - model: or-nemotron-3.5-super-vl
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-kilo-nemotron-3-ultra
+  description: kilo-nemotron-3-ultra only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-nemotron-3-ultra
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-nemotron-3-ultra
         use_reasoning: false
       fallback:
         enabled: false
@@ -1160,42 +1353,6 @@ recipes:
         use_reasoning: false
       fallback:
         enabled: false
-- name: b-or-dots-3-note
-  description: or-dots-3-note only, no fallback.
-  routing:
-    decisions:
-    - name: b-or-dots-3-note
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: or-dots-3-note
-        use_reasoning: false
-      fallback:
-        enabled: false
-- name: b-or-flint-v1
-  description: or-flint-v1 only, no fallback.
-  routing:
-    decisions:
-    - name: b-or-flint-v1
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: or-flint-v1
-        use_reasoning: false
-      fallback:
-        enabled: false
 - name: b-groq-gpt-oss-120b
   description: groq-gpt-oss-120b only, no fallback.
   routing:
@@ -1232,6 +1389,24 @@ recipes:
         use_reasoning: false
       fallback:
         enabled: false
+- name: b-kilo-nemotron-3.5-lightning
+  description: kilo-nemotron-3.5-lightning only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-nemotron-3.5-lightning
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-nemotron-3.5-lightning
+        use_reasoning: false
+      fallback:
+        enabled: false
 - name: b-or-nemotron-3.5-lightning
   description: or-nemotron-3.5-lightning only, no fallback.
   routing:
@@ -1247,24 +1422,6 @@ recipes:
         type: random
       modelRefs:
       - model: or-nemotron-3.5-lightning
-        use_reasoning: false
-      fallback:
-        enabled: false
-- name: b-or-xing4.0-29b
-  description: or-xing4.0-29b only, no fallback.
-  routing:
-    decisions:
-    - name: b-or-xing4.0-29b
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: or-xing4.0-29b
         use_reasoning: false
       fallback:
         enabled: false
@@ -1340,42 +1497,6 @@ recipes:
         use_reasoning: false
       fallback:
         enabled: false
-- name: b-nim-mistral-large-4
-  description: nim-mistral-large-4 only, no fallback.
-  routing:
-    decisions:
-    - name: b-nim-mistral-large-4
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: nim-mistral-large-4
-        use_reasoning: false
-      fallback:
-        enabled: false
-- name: b-nim-laguna-xs-2.1
-  description: nim-laguna-xs-2.1 only, no fallback.
-  routing:
-    decisions:
-    - name: b-nim-laguna-xs-2.1
-      priority: 100
-      rules:
-        operator: AND
-        conditions: []
-      description: First backend drawn by capacity x eval weight; then every free
-        backend in order.
-      algorithm:
-        type: random
-      modelRefs:
-      - model: nim-laguna-xs-2.1
-        use_reasoning: false
-      fallback:
-        enabled: false
 - name: b-cohere-command-a-reasoning
   description: cohere-command-a-reasoning only, no fallback.
   routing:
@@ -1448,6 +1569,186 @@ recipes:
         use_reasoning: false
       fallback:
         enabled: false
+- name: b-kilo-beam-contributor
+  description: kilo-beam-contributor only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-beam-contributor
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-beam-contributor
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-kilo-ernie-5.5-flash-preview
+  description: kilo-ernie-5.5-flash-preview only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-ernie-5.5-flash-preview
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-ernie-5.5-flash-preview
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-kilo-flint-v1.1
+  description: kilo-flint-v1.1 only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-flint-v1.1
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-flint-v1.1
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-kilo-lfm-3-1.7b
+  description: kilo-lfm-3-1.7b only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-lfm-3-1.7b
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-lfm-3-1.7b
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-kilo-nemotron-nano-omni
+  description: kilo-nemotron-nano-omni only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-nemotron-nano-omni
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-nemotron-nano-omni
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-kilo-tinsel-alpha
+  description: kilo-tinsel-alpha only, no fallback.
+  routing:
+    decisions:
+    - name: b-kilo-tinsel-alpha
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: kilo-tinsel-alpha
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-nim-inkling-2-small
+  description: nim-inkling-2-small only, no fallback.
+  routing:
+    decisions:
+    - name: b-nim-inkling-2-small
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: nim-inkling-2-small
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-nim-nemotron-3.5-super-vl-120b-a12b
+  description: nim-nemotron-3.5-super-vl-120b-a12b only, no fallback.
+  routing:
+    decisions:
+    - name: b-nim-nemotron-3.5-super-vl-120b-a12b
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: nim-nemotron-3.5-super-vl-120b-a12b
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-nim-nemotron-nano-omni
+  description: nim-nemotron-nano-omni only, no fallback.
+  routing:
+    decisions:
+    - name: b-nim-nemotron-nano-omni
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: nim-nemotron-nano-omni
+        use_reasoning: false
+      fallback:
+        enabled: false
+- name: b-or-ernie-5.5-flash-preview
+  description: or-ernie-5.5-flash-preview only, no fallback.
+  routing:
+    decisions:
+    - name: b-or-ernie-5.5-flash-preview
+      priority: 100
+      rules:
+        operator: AND
+        conditions: []
+      description: First backend drawn by capacity x eval weight; then every free
+        backend in order.
+      algorithm:
+        type: random
+      modelRefs:
+      - model: or-ernie-5.5-flash-preview
+        use_reasoning: false
+      fallback:
+        enabled: false
 - name: b-local-qwen3-8b
   description: local-qwen3-8b only, no fallback.
   routing:
@@ -1475,7 +1776,7 @@ global:
   router:
     fallback:
       enabled: true
-      max_attempts: 21
+      max_attempts: 29
       circuit_breaker:
         consecutive_failures: 5
         cooldown_period: 30s
@@ -1501,6 +1802,16 @@ providers:
       extra_headers: &id003
         User-Agent: vllm-sr-free/1
       api_key_env: NVIDIA_API_KEY
+  - name: kilo-nemotron-3.5-super-vl
+    provider_model_id: nvidia/nemotron-3.5-super-vl:free
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
   - name: or-nemotron-3.5-super-vl
     provider_model_id: nvidia/nemotron-3.5-super-vl:free
     backend_refs:
@@ -1511,6 +1822,16 @@ providers:
       weight: 100
       extra_headers: *id003
       api_key_env: OPENROUTER_API_KEY
+  - name: kilo-nemotron-3-ultra
+    provider_model_id: nvidia/nemotron-3-ultra-550b-a55b:free
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
   - name: or-nemotron-3-ultra
     provider_model_id: nvidia/nemotron-3-ultra-550b-a55b:free
     backend_refs:
@@ -1531,26 +1852,6 @@ providers:
       weight: 100
       extra_headers: *id003
       api_key_env: NVIDIA_API_KEY
-  - name: or-dots-3-note
-    provider_model_id: dots-studio/dots-3-note-preview:free
-    backend_refs:
-    - name: openrouter
-      provider: vllm
-      openai_compat_gateway: true
-      base_url: https://openrouter.ai/api/v1
-      weight: 100
-      extra_headers: *id003
-      api_key_env: OPENROUTER_API_KEY
-  - name: or-flint-v1
-    provider_model_id: recursive/flint-v1.0:free
-    backend_refs:
-    - name: openrouter
-      provider: vllm
-      openai_compat_gateway: true
-      base_url: https://openrouter.ai/api/v1
-      weight: 100
-      extra_headers: *id003
-      api_key_env: OPENROUTER_API_KEY
   - name: groq-gpt-oss-120b
     provider_model_id: openai/gpt-oss-120b
     backend_refs:
@@ -1571,18 +1872,18 @@ providers:
       weight: 100
       extra_headers: *id003
       api_key_env: NVIDIA_API_KEY
-  - name: or-nemotron-3.5-lightning
+  - name: kilo-nemotron-3.5-lightning
     provider_model_id: nvidia/nemotron-3.5-lightning:free
     backend_refs:
-    - name: openrouter
+    - name: kilo
       provider: vllm
       openai_compat_gateway: true
-      base_url: https://openrouter.ai/api/v1
+      base_url: https://api.kilo.ai/api/gateway
       weight: 100
       extra_headers: *id003
-      api_key_env: OPENROUTER_API_KEY
-  - name: or-xing4.0-29b
-    provider_model_id: xingchen-agi/xing4.0-29b-a4b:free
+      api_key_env: FREE_ANON_API_KEY
+  - name: or-nemotron-3.5-lightning
+    provider_model_id: nvidia/nemotron-3.5-lightning:free
     backend_refs:
     - name: openrouter
       provider: vllm
@@ -1631,26 +1932,6 @@ providers:
       weight: 100
       extra_headers: *id003
       api_key_env: NVIDIA_API_KEY
-  - name: nim-mistral-large-4
-    provider_model_id: mistralai/mistral-large-4-1t-a52b
-    backend_refs:
-    - name: nim
-      provider: vllm
-      openai_compat_gateway: true
-      base_url: https://integrate.api.nvidia.com/v1
-      weight: 100
-      extra_headers: *id003
-      api_key_env: NVIDIA_API_KEY
-  - name: nim-laguna-xs-2.1
-    provider_model_id: poolside/laguna-xs-2.1
-    backend_refs:
-    - name: nim
-      provider: vllm
-      openai_compat_gateway: true
-      base_url: https://integrate.api.nvidia.com/v1
-      weight: 100
-      extra_headers: *id003
-      api_key_env: NVIDIA_API_KEY
   - name: cohere-command-a-reasoning
     provider_model_id: command-a-reasoning-08-2025
     backend_refs:
@@ -1691,6 +1972,106 @@ providers:
       weight: 100
       extra_headers: *id003
       api_key_env: SAMBANOVA_API_KEY
+  - name: kilo-beam-contributor
+    provider_model_id: reflection/beam-contributor
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
+  - name: kilo-ernie-5.5-flash-preview
+    provider_model_id: baidu/ernie-5.5-flash-preview:free
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
+  - name: kilo-flint-v1.1
+    provider_model_id: recursive/flint-v1.1:free
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
+  - name: kilo-lfm-3-1.7b
+    provider_model_id: liquid/lfm-3-1.7b:free
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
+  - name: kilo-nemotron-nano-omni
+    provider_model_id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
+  - name: kilo-tinsel-alpha
+    provider_model_id: stealth/tinsel-alpha
+    backend_refs:
+    - name: kilo
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://api.kilo.ai/api/gateway
+      weight: 100
+      extra_headers: *id003
+      api_key_env: FREE_ANON_API_KEY
+  - name: nim-inkling-2-small
+    provider_model_id: thinkingmachines/inkling-2-small
+    backend_refs:
+    - name: nim
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://integrate.api.nvidia.com/v1
+      weight: 100
+      extra_headers: *id003
+      api_key_env: NVIDIA_API_KEY
+  - name: nim-nemotron-3.5-super-vl-120b-a12b
+    provider_model_id: nvidia/nemotron-3.5-super-vl-120b-a12b
+    backend_refs:
+    - name: nim
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://integrate.api.nvidia.com/v1
+      weight: 100
+      extra_headers: *id003
+      api_key_env: NVIDIA_API_KEY
+  - name: nim-nemotron-nano-omni
+    provider_model_id: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+    backend_refs:
+    - name: nim
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://integrate.api.nvidia.com/v1
+      weight: 100
+      extra_headers: *id003
+      api_key_env: NVIDIA_API_KEY
+  - name: or-ernie-5.5-flash-preview
+    provider_model_id: baidu/ernie-5.5-flash-preview:free
+    backend_refs:
+    - name: openrouter
+      provider: vllm
+      openai_compat_gateway: true
+      base_url: https://openrouter.ai/api/v1
+      weight: 100
+      extra_headers: *id003
+      api_key_env: OPENROUTER_API_KEY
   - name: local-qwen3-8b
     provider_model_id: qwen3-8b-q4km
     backend_refs:
@@ -1704,25 +2085,25 @@ providers:
 routing:
   modelCards:
   - name: nim-step-5-preview
-    context_window_size: 6000
+    context_window_size: 262144
+  - name: kilo-nemotron-3.5-super-vl
+    context_window_size: 7000
   - name: or-nemotron-3.5-super-vl
     context_window_size: 1000000
+  - name: kilo-nemotron-3-ultra
+    context_window_size: 7000
   - name: or-nemotron-3-ultra
     context_window_size: 1000000
   - name: nim-nemotron-3-ultra
     context_window_size: 1000000
-  - name: or-dots-3-note
-    context_window_size: 512000
-  - name: or-flint-v1
-    context_window_size: 262144
   - name: groq-gpt-oss-120b
     context_window_size: 6000
   - name: nim-nemotron-3.5-lightning
     context_window_size: 1000000
+  - name: kilo-nemotron-3.5-lightning
+    context_window_size: 7000
   - name: or-nemotron-3.5-lightning
     context_window_size: 1000000
-  - name: or-xing4.0-29b
-    context_window_size: 6000
   - name: groq-qwen3.8-27b
     context_window_size: 6000
   - name: or-nemotron-nano-omni
@@ -1731,17 +2112,33 @@ routing:
     context_window_size: 6000
   - name: nim-minimax-m3.1-flash
     context_window_size: 1000000
-  - name: nim-mistral-large-4
-    context_window_size: 262144
-  - name: nim-laguna-xs-2.1
-    context_window_size: 131072
   - name: cohere-command-a-reasoning
     context_window_size: 256000
   - name: cohere-command-a-plus
-    context_window_size: 30000
+    context_window_size: 256000
   - name: cohere-north-mini-code
     context_window_size: 256000
   - name: samba-glm-5.3
+    context_window_size: 7000
+  - name: kilo-beam-contributor
+    context_window_size: 7000
+  - name: kilo-ernie-5.5-flash-preview
+    context_window_size: 7000
+  - name: kilo-flint-v1.1
+    context_window_size: 7000
+  - name: kilo-lfm-3-1.7b
+    context_window_size: 7000
+  - name: kilo-nemotron-nano-omni
+    context_window_size: 7000
+  - name: kilo-tinsel-alpha
+    context_window_size: 7000
+  - name: nim-inkling-2-small
+    context_window_size: 7000
+  - name: nim-nemotron-3.5-super-vl-120b-a12b
+    context_window_size: 7000
+  - name: nim-nemotron-nano-omni
+    context_window_size: 7000
+  - name: or-ernie-5.5-flash-preview
     context_window_size: 7000
   - name: local-qwen3-8b
     context_window_size: 8192
@@ -1805,7 +2202,7 @@ routing:
     modelRefs: *id004
     fallback:
       enabled: true
-      max_attempts: 21
+      max_attempts: 29
       per_attempt_timeout: 120s
       total_timeout: 600s
       retryable_status_codes: *id002
@@ -1823,7 +2220,7 @@ routing:
     modelRefs: *id005
     fallback:
       enabled: true
-      max_attempts: 21
+      max_attempts: 29
       per_attempt_timeout: 120s
       total_timeout: 600s
       retryable_status_codes: *id002
@@ -1841,7 +2238,7 @@ routing:
     modelRefs: *id006
     fallback:
       enabled: true
-      max_attempts: 21
+      max_attempts: 29
       per_attempt_timeout: 120s
       total_timeout: 600s
       retryable_status_codes: *id002
@@ -1859,7 +2256,7 @@ routing:
     modelRefs: *id007
     fallback:
       enabled: true
-      max_attempts: 21
+      max_attempts: 29
       per_attempt_timeout: 120s
       total_timeout: 600s
       retryable_status_codes: *id002
@@ -1875,43 +2272,33 @@ routing:
     modelRefs:
     - model: nim-step-5-preview
       use_reasoning: false
-      weight: 11.375
+      weight: 8.755
+    - model: kilo-nemotron-3.5-super-vl
+      use_reasoning: false
     - model: or-nemotron-3.5-super-vl
       use_reasoning: false
-      weight: 6.097
-    - model: nim-nemotron-3.5-lightning
+      weight: 3.213
+    - model: kilo-nemotron-3-ultra
       use_reasoning: false
-      weight: 13.333
     - model: or-nemotron-3-ultra
       use_reasoning: false
-      weight: 6.097
     - model: nim-nemotron-3-ultra
       use_reasoning: false
-      weight: 12.194
-    - model: or-dots-3-note
-      use_reasoning: false
-      weight: 6.097
     - model: groq-gpt-oss-120b
       use_reasoning: false
-      weight: 23.047
-    - model: groq-gpt-oss-20b
+    - model: nim-nemotron-3.5-lightning
       use_reasoning: false
-      weight: 23.047
-    - model: nim-minimax-m3.1-flash
-      use_reasoning: false
-    - model: groq-qwen3.8-27b
-      use_reasoning: false
-    - model: or-xing4.0-29b
-      use_reasoning: false
-    - model: or-flint-v1
+    - model: kilo-nemotron-3.5-lightning
       use_reasoning: false
     - model: or-nemotron-3.5-lightning
       use_reasoning: false
+    - model: groq-qwen3.8-27b
+      use_reasoning: false
     - model: or-nemotron-nano-omni
       use_reasoning: false
-    - model: nim-mistral-large-4
+    - model: groq-gpt-oss-20b
       use_reasoning: false
-    - model: nim-laguna-xs-2.1
+    - model: nim-minimax-m3.1-flash
       use_reasoning: false
     - model: cohere-command-a-reasoning
       use_reasoning: false
@@ -1921,10 +2308,30 @@ routing:
       use_reasoning: false
     - model: samba-glm-5.3
       use_reasoning: false
+    - model: kilo-beam-contributor
+      use_reasoning: false
+    - model: kilo-ernie-5.5-flash-preview
+      use_reasoning: false
+    - model: kilo-flint-v1.1
+      use_reasoning: false
+    - model: kilo-lfm-3-1.7b
+      use_reasoning: false
+    - model: kilo-nemotron-nano-omni
+      use_reasoning: false
+    - model: kilo-tinsel-alpha
+      use_reasoning: false
+    - model: nim-inkling-2-small
+      use_reasoning: false
+    - model: nim-nemotron-3.5-super-vl-120b-a12b
+      use_reasoning: false
+    - model: nim-nemotron-nano-omni
+      use_reasoning: false
+    - model: or-ernie-5.5-flash-preview
+      use_reasoning: false
     - *id001
     fallback:
       enabled: true
-      max_attempts: 21
+      max_attempts: 29
       per_attempt_timeout: 120s
       total_timeout: 600s
       retryable_status_codes: *id002
