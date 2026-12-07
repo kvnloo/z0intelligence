@@ -1,8 +1,9 @@
-"""Read-only AgentsView access shared by the turn readers (labels) and the memory surface.
+"""Read-only AgentsView access shared by the turn readers (labels), routine miner, and memory surface.
 
 One way to open ``sessions.db``: sqlite ``mode=ro`` (a write raises), a guard on ``pragma user_version`` for
-the two data versions this code knows (74 = v0.39, 113 = v0.44), and staleness from the newest session. Any
-problem comes back as an ``Unavailable`` value, never as an exception into the caller.
+the schema versions this code knows (74 = v0.39, 113 = v0.44, 143 = v0.46.1, 209 = v0.48, 210 = hermes tool_result_events), and staleness
+from the newest session. Any problem comes back as an ``Unavailable`` value, never as an exception into the
+caller.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-SUPPORTED_USER_VERSIONS = (74, 113)
+SUPPORTED_USER_VERSIONS = (74, 113, 143, 209, 210)
 
 
 @dataclass(frozen=True)
