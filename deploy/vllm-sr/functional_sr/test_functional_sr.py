@@ -85,6 +85,8 @@ class Mock:
                     self.send_response(cfg["status"])
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
+                    for hk, hv in (cfg.get("headers") or {}).items():
+                        self.send_header(hk, str(hv))
                     self.end_headers()
                     self.wfile.write(data)
                 except (BrokenPipeError, ConnectionResetError):
@@ -1293,7 +1295,8 @@ def test_zero_thinking_injection_routes_payloads_backends_and_opt_in(world):
 
     # 3. response_format / grammar / max_tokens <= 256 trigger backend-appropriate suppression
     nem = ep("boat", id="boat/nvidia/nemotron-3-nano-omni-30b", model="nvidia/nemotron-3-nano-omni-30b", family="nemotron-3-nano-omni-30b")
-    qwen = ep("sr_free", id="vllm-sr/b/groq-qwen3.8-27b", model="vllm-sr/b/groq-qwen3.8-27b", family="qwen3.8-27b")
+    qwen_nim = ep("sr_free", id="vllm-sr/b/nim-qwen3-32b", model="vllm-sr/b/nim-qwen3-32b", family="qwen3-32b")
+    groq_qwen = ep("sr_free", id="vllm-sr/b/groq-qwen3.8-27b", model="vllm-sr/b/groq-qwen3.8-27b", family="qwen3.8-27b")
     glm = ep("sr_free", id="vllm-sr/b/samba-glm-5.3", model="vllm-sr/b/samba-glm-5.3", family="glm-5.3")
     ds = ep("boat", id="boat/openrouter/deepseek/deepseek-r1:free", model="openrouter/deepseek/deepseek-r1:free", family="deepseek-r1:free")
     kimi = ep("boat", id="boat/openrouter/moonshotai/kimi-k2:free", model="openrouter/moonshotai/kimi-k2:free", family="kimi-k2:free")
@@ -1303,10 +1306,12 @@ def test_zero_thinking_injection_routes_payloads_backends_and_opt_in(world):
 
     for trigger in ({"response_format": {"type": "json_object"}}, {"grammar": 'root ::= "ok"'}, {"max_tokens": 256}, {"max_completion_tokens": 128}):
         base = {"model": "vllm-sr/free", "messages": [{"role": "user", "content": "hi"}], **trigger}
-        for target in (nem, qwen, glm, ds, kimi):
+        for target in (nem, qwen_nim, glm, ds, kimi):
             out = upstream.upstream_body(target, base)
             assert out.get("chat_template_kwargs") == {"enable_thinking": False}, (target.id, trigger, out)
             assert "reasoning_effort" not in out
+        out_groq_qwen = upstream.upstream_body(groq_qwen, base)
+        assert out_groq_qwen.get("reasoning_effort") == "none" and "chat_template_kwargs" not in out_groq_qwen
         out_gpt = upstream.upstream_body(gpt_oss, base)
         assert out_gpt.get("reasoning_effort") == "low" and "chat_template_kwargs" not in out_gpt
         # Strict non-chat_template_kwargs endpoints are never sent unsupported params
@@ -1490,3 +1495,103 @@ def test_http_quota_endpoint_serves_v1_schema(world):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+# --- Groq-first TPM-aware saturation cascade & live header metering -----------------------------------------------
+def test_groq_saturation_cascade_tpm_bypass_failover_and_quota_headers(world):
+    from functional_sr import saturation as sat
+
+    # Add groq-qwen3.8-27b & nim-nemotron-3-ultra to pool for full tier ordering verification.
+    pool = {
+        "probed_at": "2026-12-07T00:00:00Z",
+        "rows": [
+            {"name": "groq-gpt-oss-120b", "tool_status": 200, "tool_call": True, "tool_s": 0.3},
+            {"name": "groq-qwen3.8-27b", "tool_status": 200, "tool_call": True, "tool_s": 0.29},
+            {"name": "groq-gpt-oss-20b", "tool_status": 200, "tool_call": True, "tool_s": 0.39},
+            {"name": "nim-nemotron-3-ultra", "tool_status": 200, "tool_call": True, "tool_s": 0.75},
+            {"name": "kilo-beam-contributor", "tool_status": "boat-verified", "boat_verified": True, "tool_s": 1.65},
+            {"name": "samba-glm-5.3", "tool_status": 200, "tool_call": False, "tool_s": 0.9},
+        ],
+    }
+    (world.tmp / "pool.json").write_text(json.dumps(pool))
+    world.cfg.saturation_json = world.tmp / "saturation.json"
+    world.cfg.saturate_free = True
+    world.app = srv.App(world.cfg)
+
+    # 1. Compact T0 request on vllm-sr/free routes to Groq 120b FIRST and ingests Groq x-ratelimit headers.
+    world.sr.by_model = {
+        "vllm-sr/b/groq-gpt-oss-120b": {
+            "status": 200,
+            "text": "from-groq-120b",
+            "headers": {
+                "X-Ratelimit-Limit-Requests": "1000",
+                "X-Ratelimit-Remaining-Requests": "400",
+                "X-Ratelimit-Reset-Requests": "30m",
+                "X-Ratelimit-Limit-Tokens": "8000",
+                "X-Ratelimit-Remaining-Tokens": "100",
+                "X-Ratelimit-Reset-Tokens": "15s",
+            },
+        },
+        "vllm-sr/b/groq-qwen3.8-27b": {
+            "status": 200,
+            "text": "from-groq-qwen",
+            "headers": {
+                "X-Ratelimit-Limit-Requests": "1000",
+                "X-Ratelimit-Remaining-Requests": "950",
+                "X-Ratelimit-Limit-Tokens": "8000",
+                "X-Ratelimit-Remaining-Tokens": "7600",
+            },
+        },
+        "vllm-sr/b/nim-nemotron-3-ultra": {"status": 200, "text": "from-nim-550b"},
+    }
+    st1, b1, h1 = chat(world, "vllm-sr/free", "short question", **{"X-Privacy-Tier": "T0"})
+    assert st1 == 200 and h1["X-Functional-SR-Endpoint"] == "vllm-sr/b/groq-gpt-oss-120b"
+    assert b1["choices"][0]["message"]["content"] == "from-groq-120b"
+
+    # 2. Next compact call sees groq-gpt-oss-120b has only 100 TPM tokens left -> smoothly shifts to groq-qwen3.8-27b
+    # without hitting a 429, and never sends chat_template_kwargs to Groq!
+    st2, b2, h2 = chat(world, "vllm-sr/free-classify", "label ok", **{"X-Privacy-Tier": "T0"})
+    assert st2 == 200
+    assert h2["X-Functional-SR-Endpoint"] in ("vllm-sr/b/groq-gpt-oss-20b", "vllm-sr/b/groq-qwen3.8-27b")
+    last_sent = world.sr.calls[-1]["body"]
+    assert "chat_template_kwargs" not in last_sent
+
+    # 3. Verify groq-qwen3.8-27b explicit call gets reasoning_effort="none" on short/structured calls.
+    st_q, _, _ = call(world, "/v1/chat/completions", {
+        "model": "vllm-sr/b/groq-qwen3.8-27b",
+        "messages": [{"role": "user", "content": "json"}],
+        "max_tokens": 64,
+    }, **{"X-Privacy-Tier": "T0"})
+    assert st_q == 200
+    assert world.sr.calls[-1]["body"].get("reasoning_effort") == "none"
+    assert "chat_template_kwargs" not in world.sr.calls[-1]["body"]
+
+    # 4. Large prompt (>6,400 est tokens) bypasses Groq's 8k TPM cap with ZERO Groq calls and lands on NIM 550B.
+    calls_before = len(world.sr.calls)
+    big_prompt = "code line " * 3000  # ~30,000 chars -> ~7,750 est tokens > 6,400
+    st3, b3, h3 = chat(world, "vllm-sr/free", big_prompt, **{"X-Privacy-Tier": "T0"})
+    assert st3 == 200 and h3["X-Functional-SR-Endpoint"] == "vllm-sr/b/nim-nemotron-3-ultra"
+    new_models = [c["body"]["model"] for c in world.sr.calls[calls_before:]]
+    assert all("groq-" not in m for m in new_models), f"large prompt leaked to Groq: {new_models}"
+
+    # 5. Live /v1/saturation and /v1/quota reflect Groq's real header-reported 60% daily utilization (400/1000 left).
+    sat_resp = world.app.handle("GET", "/v1/saturation", {}, None)
+    assert sat_resp.status == 200 and sat_resp.body["groq_endpoints"] == 3
+    by_ep = {r["endpoint"]: r for r in sat_resp.body["endpoints"]}
+    assert by_ep["vllm-sr/b/groq-gpt-oss-120b"]["rpd_pct"] == 60.0
+    assert by_ep["vllm-sr/b/groq-gpt-oss-120b"]["remaining_requests"] == 400
+
+    q_resp = world.app.handle("GET", "/v1/quota", {}, None)
+    groq_q = next(a for a in q_resp.body["accounts"] if a["id"] == "groq")
+    parts = {p["label"]: p for p in groq_q["windows"][0]["partitions"]}
+    assert parts["gpt-oss-120b"]["usedPercent"] == 60
+    assert sat.parse_duration_s("48m57.6s") == pytest.approx(2937.6, abs=0.1)
+    assert sat.parse_duration_s("630ms") == pytest.approx(0.63, abs=0.01)
+
+    # 6. 429 on Groq fails over transparently to NIM 550B with HTTP 200.
+    world.sr.by_model["vllm-sr/b/groq-gpt-oss-20b"] = {"status": 429, "headers": {"Retry-After": "10"}}
+    world.sr.by_model["vllm-sr/b/groq-qwen3.8-27b"] = {"status": 429, "headers": {"Retry-After": "10"}}
+    st4, b4, h4 = chat(world, "vllm-sr/groq", "small prompt", **{"X-Privacy-Tier": "T0"})
+    assert st4 == 200 and h4["X-Functional-SR-Endpoint"] == "vllm-sr/b/nim-nemotron-3-ultra"
+    assert (world.tmp / "saturation.json").exists()
+    assert (world.tmp / "saturation.json").stat().st_mode & 0o777 == 0o600

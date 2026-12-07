@@ -73,6 +73,7 @@ CANDIDATES = [
     ("groq-qwen3.8-27b", GROQ, "GROQ_API_KEY", "qwen/qwen3.8-27b", 131072),
     ("or-nemotron-nano-omni", OR, "OPENROUTER_API_KEY", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", 256000),
     ("groq-gpt-oss-20b", GROQ, "GROQ_API_KEY", "openai/gpt-oss-20b", 131072),
+    ("groq-gpt-oss-safeguard-20b", GROQ, "GROQ_API_KEY", "openai/gpt-oss-safeguard-20b", 131072),
     ("sf-qwen3-8b", SF, "SILICONFLOW_API_KEY", "Qwen/Qwen3-8B", 131072),
     # 2026-11-07 owner "wire every free model and provider": NIM catalog additions, new OpenRouter :free,
     # Cohere trial, Z.ai flash, SambaNova free tier and llm7 (open-weight only; closed models there are

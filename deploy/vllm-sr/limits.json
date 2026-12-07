@@ -70,6 +70,21 @@
   },
   {
    "provider": "groq",
+   "model": "openai/gpt-oss-safeguard-20b",
+   "rpm": 30,
+   "rpd": 1000,
+   "tpm": 8000,
+   "tpd": 200000,
+   "basis": {
+    "rpd": "docs",
+    "tpm": "docs",
+    "rpm": "docs",
+    "tpd": "docs"
+   },
+   "probe_latency_s": null
+  },
+  {
+   "provider": "groq",
    "model": "qwen/qwen3.8-27b",
    "rpm": 30,
    "rpd": 1000,

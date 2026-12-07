@@ -18,9 +18,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import security
+from . import saturation, security
 from .config import Config
-from .registry import Endpoint, Registry
+from .registry import Endpoint, Registry, _json, _limit_rows
 
 UNKNOWN_PACE = 1.5      # paid seat with no fresh meter: assume ahead of pace (caution), never "free to burn"
 WEEKLY_GUARD = 95.0     # % weekly used at/above which a paid seat is not offered (routing.json overrides)
@@ -262,9 +262,50 @@ def pool_for(route: security.Route, reg: Registry, cls: security.Classification)
     return []
 
 
-def select_candidates(route: security.Route, cls: security.Classification, allow_paid: bool, reg: Registry, live: Live, cfg: Config):
+def _is_saturation_route(route: security.Route, cfg: Config) -> bool:
+    if route.arg in ("groq", "free-saturate", "free-code"):
+        return True
+    return bool(cfg.saturate_free and route.kind in ("free", "free-private", "turbo"))
+
+
+def select_candidates(
+    route: security.Route,
+    cls: security.Classification,
+    allow_paid: bool,
+    reg: Registry,
+    live: Live,
+    cfg: Config,
+    *,
+    est_tokens: int = 256,
+    sat_tracker: saturation.SaturationTracker | None = None,
+    now: float | None = None,
+):
     """-> (ordered authorized endpoints, [(endpoint id, Decision)] refused). Pinned routes get exactly one endpoint, no fallback."""
     sr_urls = (cfg.sr_url, cfg.sr_shadow_url)
+    if _is_saturation_route(route, cfg):
+        route_name = route.arg or ("free" if route.kind == "free-private" else route.kind)
+        fallback_id = "vllm-sr/free" if route_name in ("groq", "free-saturate", "free-code") else f"vllm-sr/{route_name}"
+        fallback = reg.get(fallback_id) or _sr_endpoint(reg, fallback_id, route_name)
+        limit_rows = _limit_rows(_json(cfg.limits_json))
+        ordered_pool = saturation.order_free_cascade(
+            list(reg.endpoints.values()),
+            route_name=route_name,
+            est_tokens=est_tokens,
+            tracker=sat_tracker,
+            limit_rows=limit_rows,
+            cascade_fallback=fallback,
+            now=now,
+        )
+        ok, refused = [], []
+        for e in ordered_pool:
+            d = security.authorize(e, cls, allow_paid, sr_urls)
+            (ok if d.allow else refused).append(e if d.allow else (e.id, d))
+        eps = [e for e in ok if burn_state(e, live)["eligible"]]
+        for e in ok:
+            b = burn_state(e, live)
+            if not b["eligible"]:
+                refused.append((e.id, security.Decision(False, 429, "no_headroom", b["why"])))
+        return eps, refused
     pool, ok, refused = pool_for(route, reg, cls), [], []
     for e in pool:
         d = security.authorize(e, cls, allow_paid, sr_urls)
