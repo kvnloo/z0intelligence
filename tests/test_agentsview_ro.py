@@ -20,7 +20,7 @@ def fixture_db(path, user_version=74, started_at='2026-10-03T00:00:00Z'):
 
 @pytest.mark.parametrize('version', av.SUPPORTED_USER_VERSIONS)
 def test_connect_is_read_only_for_supported_versions(tmp_path, version):
-    assert set(av.SUPPORTED_USER_VERSIONS) == {74, 113}
+    assert set(av.SUPPORTED_USER_VERSIONS) == {74, 113, 143, 209}
     conn = av.connect(fixture_db(tmp_path / 'sessions.db', version))
     assert isinstance(conn, sqlite3.Connection)
     assert conn.execute('select count(*) from sessions').fetchone()[0] == 1

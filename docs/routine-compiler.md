@@ -80,7 +80,23 @@ python -m z0int.routines apply \
   --registry ~/.z0int/routines/registry.jsonl \
   --capability coding.needs_verification \
   --features '{"prev_family":"EDIT","tool_ok":true}'
+
+# Mine chronological session-isolated datasets directly from AgentsView (read-only)
+python -m z0int.routines mine-agentsview \
+  --days 30 \
+  --max-sessions 5000 \
+  --output-registry ~/.z0int/routines/agentsview-registry.jsonl \
+  --output-summary ~/.z0int/routines/agentsview-summary.json
 ```
+
+`mine-agentsview` (also runnable as `python -m z0int.routine_miner` or `z0int routine mine-agentsview`)
+connects strictly read-only via `z0int.agentsview_ro.connect()`, extracts purely structural features
+with hashed session IDs (never selecting raw message text, tool inputs, or emitting file paths),
+partitions sessions chronologically (`50% train / 20% dev / 20% sealed / 10% future`), preserves honest
+evidence levels (`L0_imitation` for `coding.next_tool_family`; `L2_outcome` only for outcome-grounded
+`coding.loop_break` and `coding.needs_verification` rows backed by `tool_result_events`), runs
+`compile_and_credit()` + `RoutineRegistry.observe_future()`, and reports deduplicated union offload
+coverage and projected turn/token savings.
 
 The runtime should call this registry **before** the learned specialist only after the routine has
 been promoted. Routine execution is expected to be effectively zero-token and sub-millisecond.

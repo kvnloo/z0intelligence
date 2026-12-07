@@ -439,6 +439,93 @@ def _passes(metrics: RoutineMetrics | None, *, cfg: CompileConfig, min_matches: 
     return True
 
 
+def _target_key(value: Any) -> str | None:
+    try:
+        return json.dumps(value, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _count_mask_sessions(mask: int, row_sessions: Sequence[str]) -> int:
+    seen_sessions: set[str] = set()
+    m = mask
+    while m:
+        lsb = m & -m
+        sid = row_sessions[lsb.bit_length() - 1]
+        if sid:
+            seen_sessions.add(sid)
+        m ^= lsb
+    return len(seen_sessions)
+
+
+def _metrics_from_mask(
+    *,
+    split: Split,
+    n_rows: int,
+    n_sessions: int,
+    row_sessions: Sequence[str],
+    region_mask: int,
+    correct: int,
+    global_prior: float | None,
+) -> RoutineMetrics:
+    matched = region_mask.bit_count()
+    matched_sessions = _count_mask_sessions(region_mask, row_sessions) if matched else 0
+    precision = correct / matched if matched else None
+    coverage = matched / n_rows if n_rows else 0.0
+    lift = (precision - global_prior) if precision is not None and global_prior is not None else None
+    credit = lift_credit(successes=correct, n=matched, baseline=global_prior)
+    return RoutineMetrics(
+        split=split,
+        n_rows=n_rows,
+        n_sessions=n_sessions,
+        matched=matched,
+        matched_sessions=matched_sessions,
+        correct=correct,
+        precision=precision,
+        coverage=coverage,
+        wilson_lower_95=wilson_lower(correct, matched),
+        global_prior_precision=global_prior,
+        lift_vs_global_prior=lift,
+        lift_z_score=credit.z_score,
+        lift_passes_2sigma=credit.passed_2sigma,
+    )
+
+
+def _index_split(
+    scoped: Sequence[dict[str, Any]],
+    literals: Sequence[LiteralPredicate],
+) -> tuple[list[str], int, dict[LiteralPredicate, int], list[tuple[str, int, Any, float | None]]]:
+    row_sessions = [str(r.get("session_id") or "") for r in scoped]
+    n_sessions = len({s for s in row_sessions if s})
+    row_features = [dict(r.get("features") or {}) for r in scoped]
+
+    lit_masks: dict[LiteralPredicate, int] = {}
+    for lit in literals:
+        mask = 0
+        for idx, feats in enumerate(row_features):
+            if lit.matches(feats):
+                mask |= 1 << idx
+        lit_masks[lit] = mask
+
+    target_masks: dict[str, int] = {}
+    target_values: dict[str, Any] = {}
+    for idx, row in enumerate(scoped):
+        tkey = _target_key(row.get("target"))
+        if tkey is None:
+            continue
+        if tkey not in target_masks:
+            target_masks[tkey] = 0
+            target_values[tkey] = row.get("target")
+        target_masks[tkey] |= 1 << idx
+
+    n_rows = len(scoped)
+    targets = [
+        (tkey, tmask, target_values[tkey], tmask.bit_count() / n_rows if n_rows else None)
+        for tkey, tmask in target_masks.items()
+    ]
+    return row_sessions, n_sessions, lit_masks, targets
+
+
 def mine_routines(
     rows: Sequence[dict[str, Any]],
     *,
@@ -455,32 +542,92 @@ def mine_routines(
     if not train or not dev:
         return []
     literals = _candidate_literals(train, cfg)
+    if not literals:
+        return []
+
+    tr_sessions, tr_n_sessions, tr_lit_masks, tr_targets = _index_split(train, literals)
+    dv_sessions, dv_n_sessions, dv_lit_masks, dv_targets = _index_split(dev, literals)
+    dv_target_map = {tkey: (tmask, prior) for tkey, tmask, _, prior in dv_targets}
+    n_train = len(train)
+    n_dev = len(dev)
+
     candidates: list[RoutineCandidate] = []
     seen: set[tuple[str, str]] = set()
     for rule in _iter_rules(literals, cfg.max_rule_depth):
-        region = [r for r in train if rule.matches(dict(r.get("features") or {}))]
-        if len(region) < cfg.min_train_matches:
+        tr_mask = tr_lit_masks[rule.all[0]]
+        for lit in rule.all[1:]:
+            tr_mask &= tr_lit_masks[lit]
+        tr_matched = tr_mask.bit_count()
+        if tr_matched < cfg.min_train_matches:
             continue
-        counts = Counter(json.dumps(r.get("target"), sort_keys=True) for r in region)
-        if not counts:
+
+        best_key: str | None = None
+        best_correct = -1
+        best_first_bit = 0
+        best_output: Any = None
+        best_prior: float | None = None
+        for tkey, tmask, tval, tprior in tr_targets:
+            hit_mask = tr_mask & tmask
+            if not hit_mask:
+                continue
+            cnt = hit_mask.bit_count()
+            first_bit = hit_mask & -hit_mask
+            if cnt > best_correct or (cnt == best_correct and first_bit < best_first_bit):
+                best_correct = cnt
+                best_first_bit = first_bit
+                best_key = tkey
+                best_output = tval
+                best_prior = tprior
+        if best_key is None:
             continue
-        target_key, _ = counts.most_common(1)[0]
-        output = next(r.get("target") for r in region if json.dumps(r.get("target"), sort_keys=True) == target_key)
-        key = (rule.canonical_key(), target_key)
+
+        tr_prec = best_correct / tr_matched
+        if tr_prec < cfg.precision_floor:
+            continue
+        if best_prior is None or (tr_prec - best_prior) < cfg.min_lift_vs_global_prior:
+            continue
+
+        key = (rule.canonical_key(), best_key)
         if key in seen:
             continue
         seen.add(key)
-        tr = evaluate_rule(train, rule=rule, output=output, split="train")
+
+        tr = _metrics_from_mask(
+            split="train",
+            n_rows=n_train,
+            n_sessions=tr_n_sessions,
+            row_sessions=tr_sessions,
+            region_mask=tr_mask,
+            correct=best_correct,
+            global_prior=best_prior,
+        )
         if not _passes(tr, cfg=cfg, min_matches=cfg.min_train_matches):
             continue
-        dv = evaluate_rule(dev, rule=rule, output=output, split="dev")
+
+        dv_mask = dv_lit_masks[rule.all[0]]
+        for lit in rule.all[1:]:
+            dv_mask &= dv_lit_masks[lit]
+        dv_matched = dv_mask.bit_count()
+        if dv_matched < cfg.min_dev_matches:
+            continue
+        dv_tmask, dv_prior = dv_target_map.get(best_key, (0, 0.0 if n_dev else None))
+        dv_correct = (dv_mask & dv_tmask).bit_count()
+        dv = _metrics_from_mask(
+            split="dev",
+            n_rows=n_dev,
+            n_sessions=dv_n_sessions,
+            row_sessions=dv_sessions,
+            region_mask=dv_mask,
+            correct=dv_correct,
+            global_prior=dv_prior,
+        )
         if not _passes(dv, cfg=cfg, min_matches=cfg.min_dev_matches):
             continue
         candidates.append(
             RoutineCandidate(
                 capability_id=capability_id,
                 rule=rule,
-                output=output,
+                output=best_output,
                 source_specialist=source_specialist,
                 source_generation=source_generation,
                 evidence_level=evidence_level,
@@ -521,10 +668,13 @@ def credit_sealed(
 ) -> list[RoutineCandidate]:
     """Credit candidates on sealed rows.  Does not discover or mutate predicates."""
     cfg = config or CompileConfig()
+    sealed_by_cap: dict[str, list[dict[str, Any]]] = {}
     credited: list[RoutineCandidate] = []
     for candidate in candidates:
-        sealed_rows = _rows_for(rows, candidate.capability_id, "sealed")
-        met = evaluate_rule(sealed_rows, rule=candidate.rule, output=candidate.output, split="sealed")
+        cap = candidate.capability_id
+        if cap not in sealed_by_cap:
+            sealed_by_cap[cap] = _rows_for(rows, cap, "sealed")
+        met = evaluate_rule(sealed_by_cap[cap], rule=candidate.rule, output=candidate.output, split="sealed")
         status: Status = "credited" if _passes(met, cfg=cfg, min_matches=cfg.min_sealed_matches) else "candidate"
         credited.append(replace(candidate, sealed=met, status=status))
     return credited
@@ -596,12 +746,15 @@ class RoutineRegistry:
         Sparse early traffic therefore cannot flip a production rule.
         """
         out: list[RoutineCandidate] = []
+        future_by_cap: dict[str, list[dict[str, Any]]] = {}
         for candidate in self._candidates:
             if candidate.status not in {"promoted", "demoted"}:
                 out.append(candidate)
                 continue
-            future_rows = _rows_for(rows, candidate.capability_id, "future")
-            met = evaluate_rule(future_rows, rule=candidate.rule, output=candidate.output, split="future")
+            cap = candidate.capability_id
+            if cap not in future_by_cap:
+                future_by_cap[cap] = _rows_for(rows, cap, "future")
+            met = evaluate_rule(future_by_cap[cap], rule=candidate.rule, output=candidate.output, split="future")
             floor = demote_below_precision if demote_below_precision is not None else candidate.precision_floor
             enough = met.matched >= min_future_matches and met.matched_sessions >= min_future_sessions
             drifted = enough and met.precision is not None and met.precision < floor
@@ -680,6 +833,14 @@ def _main(argv: list[str] | None = None) -> int:
     apply.add_argument("--capability", required=True)
     apply.add_argument("--features", required=True, help="JSON object")
 
+    mine_av = sub.add_parser(
+        "mine-agentsview",
+        help="mine AgentsView sessions.db (read-only) into chronological splits, compile, and check drift",
+    )
+    from . import routine_miner
+
+    routine_miner.add_cli_arguments(mine_av)
+
     args = parser.parse_args(argv)
     if args.cmd == "compile":
         rows = load_jsonl(args.input)
@@ -709,6 +870,8 @@ def _main(argv: list[str] | None = None) -> int:
         decision = RoutineRegistry.from_jsonl(args.registry).decide(args.capability, features)
         print(json.dumps(decision.to_dict(), indent=2))
         return 0
+    if args.cmd == "mine-agentsview":
+        return routine_miner.run_cli_args(args)
     raise AssertionError(args.cmd)
 
 
