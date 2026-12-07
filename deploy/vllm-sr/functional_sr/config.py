@@ -65,6 +65,8 @@ class Config:
     limits_json: Path = field(default_factory=lambda: SR_DIR / "limits.json")
     pace_json: Path = field(default_factory=lambda: Path.home() / ".z0int/state/posture/free-pace.json")
     outcomes_jsonl: Path | None = None
+    saturation_json: Path | None = None
+    saturate_free: bool = False
     seats: list = field(default_factory=list)
     lam: float = 1.0                  # O14 lambda (unmeasured, agreed 2026-10-24)
     live_stale_min: float = 90.0      # live.json older than this is "stale": paid pace unknown, treated as caution
@@ -72,7 +74,7 @@ class Config:
     request_timeout: float = 120.0
     max_body: int = 8 * 1024 * 1024
     expected_out_tokens: int = 256
-    fallback_attempts: int = 4
+    fallback_attempts: int = 8
 
     @classmethod
     def from_env(cls, env=None) -> "Config":
@@ -101,6 +103,20 @@ class Config:
             c.outcomes_jsonl = Path(out_env).expanduser()
         else:
             c.outcomes_jsonl = None
+        sat_env = env.get("FUNCTIONAL_SR_SATURATION_JSON")
+        if sat_env is None:
+            c.saturation_json = Path.home() / ".local/state/functional-sr/saturation.json"
+        elif sat_env.strip():
+            c.saturation_json = Path(sat_env).expanduser()
+        else:
+            c.saturation_json = None
+        sat_on = env.get("FUNCTIONAL_SR_SATURATE_FREE")
+        if sat_on is None or sat_on.strip() == "":
+            c.saturate_free = True
+        else:
+            c.saturate_free = sat_on.strip().lower() not in ("0", "false", "no", "off")
+        if env.get("FUNCTIONAL_SR_FALLBACK_ATTEMPTS"):
+            c.fallback_attempts = max(1, int(env["FUNCTIONAL_SR_FALLBACK_ATTEMPTS"]))
         for attr, key in (("live_json", "FUNCTIONAL_SR_LIVE_JSON"), ("boat_best", "FUNCTIONAL_SR_BOAT_BEST"),
                           ("pool_json", "FUNCTIONAL_SR_POOL_JSON"), ("limits_json", "FUNCTIONAL_SR_LIMITS_JSON"),
                           ("pace_json", "FUNCTIONAL_SR_PACE_JSON")):

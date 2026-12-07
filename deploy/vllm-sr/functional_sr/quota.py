@@ -212,6 +212,7 @@ def _evaluate_endpoint(
     limit_rows: dict[str, dict[str, Any]],
     boat_cooling: set[str],
     latest_outcomes: dict[str, dict[str, Any]],
+    sat_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     source = "boat" if ep.kind == "boat" else "mbp"
     used = 0.0
@@ -261,6 +262,27 @@ def _evaluate_endpoint(
         if pct > 0.0:
             used = pct
             status = "throttled" if pct >= 80.0 else "ready"
+
+    # 5. Live saturation tracker (real x-ratelimit-* headers + rolling RPD/TPD counters)
+    if isinstance(sat_state, dict):
+        if sat_state.get("auth_blocked"):
+            used = 100.0
+            status = "auth_error"
+            reason = "auth error"
+            if sat_state.get("auth_blocked_until"):
+                resets_at = float(sat_state["auth_blocked_until"])
+        elif sat_state.get("cooling"):
+            used = 100.0
+            status = "cooling"
+            reason = "429 cooling"
+            if sat_state.get("cooldown_until"):
+                resets_at = float(sat_state["cooldown_until"])
+        else:
+            sat_pct = float(sat_state.get("used_pct") or 0.0)
+            if sat_pct > used:
+                used = min(100.0, sat_pct)
+                if used >= 80.0 and status == "ready":
+                    status = "throttled"
 
     return {
         "source": source,
@@ -320,6 +342,7 @@ def build_quota_snapshot(
     now: float | None = None,
     boat_health: dict[str, Any] | None = None,
     outcome_rows: list[dict[str, Any]] | None = None,
+    saturation_state: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a T3 Code / Elements `HttpQuotaResponse` (version 1) payload for `sr:free`."""
     now_ts = time.time() if now is None else float(now)
@@ -381,6 +404,7 @@ def build_quota_snapshot(
                 limit_rows=limit_rows,
                 boat_cooling=boat_cooling,
                 latest_outcomes=latest_outcomes,
+                sat_state=(saturation_state or {}).get(ep.id),
             )
         )
 

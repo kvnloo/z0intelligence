@@ -245,6 +245,8 @@ def parse_model(model: str) -> Route | None:
         return Route("free-private")
     if rest in ("turbo", "free", "auto"):
         return Route(rest)
+    if rest in ("groq", "groq-first"):
+        return Route("free", "groq")
     if rest.startswith("free-"):
         return Route("free", rest)
     if rest.startswith("m/"):

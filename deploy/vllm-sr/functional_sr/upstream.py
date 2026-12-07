@@ -33,9 +33,11 @@ _CHAT_TEMPLATE_THINK_RE = re.compile(
 _REASONING_EFFORT_RE = re.compile(
     r"(?i)(?:gpt-oss|\bo[134](?:-mini|-pro|-preview)?\b|gpt-5|gpt-6|codex)"
 )
-# Strict OpenAI/Anthropic/Cohere/Mistral endpoints that must never receive `chat_template_kwargs`.
+# Groq Qwen3 backends reject `chat_template_kwargs` (HTTP 400) and accept `reasoning_effort="none"`.
+_GROQ_QWEN_RE = re.compile(r"(?i)groq[^/\s]*qwen")
+# Strict OpenAI/Anthropic/Cohere/Mistral/Groq endpoints that must never receive `chat_template_kwargs`.
 _STRICT_NO_CTK_RE = re.compile(
-    r"(?i)(?:claude|anthropic|cohere|command-a|north-mini|mistral|openai|gpt-)"
+    r"(?i)(?:claude|anthropic|cohere|command-a|north-mini|mistral|openai|gpt-|groq)"
 )
 
 
@@ -163,6 +165,9 @@ def apply_thinking_suppression(ep: Endpoint, out: dict, requested_model: str | N
         ctk = dict(out["chat_template_kwargs"]) if isinstance(out.get("chat_template_kwargs"), dict) else {}
         ctk["enable_thinking"] = False
         out["chat_template_kwargs"] = ctk
+        return out
+    if _GROQ_QWEN_RE.search(ident):
+        out["reasoning_effort"] = "none"
         return out
     if _REASONING_EFFORT_RE.search(ident):
         out["reasoning_effort"] = "low"

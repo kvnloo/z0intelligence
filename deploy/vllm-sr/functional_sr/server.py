@@ -12,16 +12,19 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import aodl_bridge, outcomes, quota, security, tokenomics, upstream
+from . import aodl_bridge, outcomes, quota, saturation, security, tokenomics, upstream
 from .config import Config
-from .registry import TIERS, Registry, _extract_model_ids, tier_rank
+from .registry import TIERS, Registry, _extract_model_ids, _json, _limit_rows, tier_rank
 
 VIRTUAL = {  # virtual model -> (ceiling tier, description)
     "vllm-sr/local": ("T3", "Studio llama-server only; nothing leaves the host (T0-T3; thinking auto-suppressed unless opted in)"),
     "vllm-sr/private": ("T1", "paid seats only, needs allow_paid (implied by this model); T0-T1"),
     "vllm-sr/free-private": ("T0", "free pool, T0 public (or T1 attested anonymized); refuses anything more sensitive with 403"),
     "vllm-sr/turbo": ("T0", "fastest free first; session context (brief, tv_state, exchanges) is stripped"),
-    "vllm-sr/free": ("T0", "free cascade, best first"),
+    "vllm-sr/free": ("T0", "free cascade, best first (Groq-first TPM-aware saturation when enabled)"),
+    "vllm-sr/groq": ("T0", "Groq-first saturation cascade (120b/qwen3.8-27b/20b) with seamless NIM/Kilo failover"),
+    "vllm-sr/free-saturate": ("T0", "TPM-aware saturation cascade driving Groq, NIM 550B, and Kilo toward 100% daily quota"),
+    "vllm-sr/free-code": ("T0", "coding-prioritized free saturation cascade (Groq 120b/qwen3.8 -> NIM 550B -> Kilo Beam)"),
     "vllm-sr/free-classify": ("T0", "free classification cascade; thinking auto-suppressed unless opted in"),
     "vllm-sr/free-extract": ("T0", "free structured extraction cascade; thinking auto-suppressed unless opted in"),
     "vllm-sr/free-format": ("T0", "free formatting cascade; thinking auto-suppressed unless opted in"),
@@ -57,6 +60,7 @@ class App:
         self.cfg, self.chat = cfg, chat
         self._boat_health_fn = boat_health_fn
         self.outcomes = outcomes.OutcomeStore(cfg.outcomes_jsonl)
+        self.saturation = saturation.SaturationTracker(cfg.saturation_json)
         self._snap, self._at, self._lock = None, 0.0, threading.Lock()
         self._boat_health, self._boat_health_at = None, 0.0
         self.started = time.time()
@@ -124,14 +128,23 @@ class App:
 
     def quota_snapshot(self) -> Response:
         reg, _ = self.snapshot()
+        now_ts = time.time()
+        limit_rows = _limit_rows(_json(self.cfg.limits_json))
+        sat_snap = self.saturation.snapshot_for_quota(list(reg.endpoints.values()), limit_rows, now=now_ts)
         payload = quota.build_quota_snapshot(
             reg,
             self.cfg,
-            now=time.time(),
+            now=now_ts,
             boat_health=self._fetch_boat_health(),
             outcome_rows=self.outcomes.read_records(),
+            saturation_state=sat_snap,
         )
         return Response(200, payload)
+
+    def saturation_snapshot(self) -> Response:
+        reg, _ = self.snapshot()
+        limit_rows = _limit_rows(_json(self.cfg.limits_json))
+        return Response(200, self.saturation.summary(list(reg.endpoints.values()), limit_rows, now=time.time()))
 
     # -- POST ------------------------------------------------------------------------------------------------------
     def _tier_args(self, body: dict, headers: dict):
@@ -234,8 +247,13 @@ class App:
         cls = security.classify(declared, security.extract_text(body), san, route.floor)
         if cls.effective == "T4":
             return Response(403, security.Decision(False, 403, "secret_refused", "T4 (secret) content is never sent to any model").error(cls, route.kind))
-        cands, refused = tokenomics.select_candidates(route, cls, allow_paid, reg, live, self.cfg)
-        meta = {"X-Functional-SR-Tier": cls.effective, "X-Functional-SR-Lane": route.kind, **({"X-Functional-SR-Stripped": ",".join(removed)} if removed else {})}
+        est_tokens = saturation.estimate_request_tokens(body)
+        cands, refused = tokenomics.select_candidates(
+            route, cls, allow_paid, reg, live, self.cfg, est_tokens=est_tokens, sat_tracker=self.saturation
+        )
+        meta = {"X-Functional-SR-Tier": cls.effective, "X-Functional-SR-Lane": route.kind,
+                "X-Functional-SR-Est-Tokens": str(est_tokens),
+                **({"X-Functional-SR-Stripped": ",".join(removed)} if removed else {})}
         if not cands:
             order = ("secret_refused", "tier_exceeds_lane", "google_banned_on_free", "paid_via_sr_forbidden", "paid_spill_blocked", "seat_unconfigured")
             refused.sort(key=lambda r: order.index(r[1].code) if r[1].code in order else len(order))
@@ -243,7 +261,7 @@ class App:
             lanes = security.allowed_lanes(cls.effective, allow_paid, cls.free_tier == "T0")
             return Response(dec.status, dec.error(cls, route.kind, allowed_lanes=lanes,
                                                   refused=[{"endpoint": e, "code": x.code} for e, x in refused[:12]]), meta)
-        return self._dispatch(cands, body, meta, bool(body.get("stream")))
+        return self._dispatch(cands, body, meta, bool(body.get("stream")), est_tokens=est_tokens)
 
     def _record_exec(self, ep, *, ok: bool, status: int, ttft_s: float | None = None, total_s: float | None = None,
                      completion_tokens: int | None = None, error_code: str | None = None):
@@ -259,7 +277,7 @@ class App:
         except (OSError, ValueError):
             pass
 
-    def _dispatch(self, cands, body, meta, stream: bool) -> Response:
+    def _dispatch(self, cands, body, meta, stream: bool, est_tokens: int = 256) -> Response:
         attempts, last = [], None
         for ep in cands[: self.cfg.fallback_attempts]:
             meta = {**meta, "X-Functional-SR-Endpoint": ep.id, "X-Functional-SR-Kind": ep.kind, "X-Functional-SR-Attempts": str(len(attempts) + 1)}
@@ -269,20 +287,30 @@ class App:
                     conn, resp = upstream.open_stream(ep, body, self.cfg.request_timeout)
                 except OSError as e:
                     self._record_exec(ep, ok=False, status=0, total_s=time.monotonic() - t0, error_code=type(e).__name__)
+                    self.saturation.record(ep.id, status=0, is_groq=saturation.is_groq_endpoint(ep))
                     attempts.append({"endpoint": ep.id, "error": f"{type(e).__name__}: {e}"})
                     continue
-                if resp.status in (408, 413, 429, 500, 502, 503, 504, 529) and ep is not cands[-1]:
+                resp_hdrs = dict(resp.getheaders())
+                if resp.status in (401, 402, 408, 413, 429, 500, 502, 503, 504, 529) and ep is not cands[-1]:
                     self._record_exec(ep, ok=False, status=resp.status, total_s=time.monotonic() - t0, error_code=f"http_{resp.status}")
+                    self.saturation.record(ep.id, status=resp.status, headers=resp_hdrs, is_groq=saturation.is_groq_endpoint(ep))
                     attempts.append({"endpoint": ep.id, "status": resp.status})
                     conn.close()
                     continue
                 return Response(resp.status, headers=meta | {"Content-Type": resp.getheader("Content-Type", "text/event-stream")},
-                                stream=self._relay(conn, resp, ep, t0))
+                                stream=self._relay(conn, resp, ep, t0, est_tokens=est_tokens, resp_headers=resp_hdrs))
             r = self.chat(ep, body, self.cfg.request_timeout)
             toks = outcomes.estimate_completion_tokens(r.body, r.text) if r.ok else None
+            usage = (r.body or {}).get("usage") if isinstance(r.body, dict) else None
+            p_tok = int(usage.get("prompt_tokens")) if isinstance(usage, dict) and isinstance(usage.get("prompt_tokens"), (int, float)) else est_tokens
+            c_tok = int(usage.get("completion_tokens")) if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), (int, float)) else (toks or 0)
             self._record_exec(ep, ok=r.ok, status=r.status, ttft_s=r.elapsed if r.ok else None, total_s=r.elapsed,
                               completion_tokens=toks, error_code=None if r.ok else (r.error or f"http_{r.status}"))
-            if r.status and not r.retryable or r.ok:
+            self.saturation.record(ep.id, status=r.status, prompt_tokens=p_tok if r.ok else 0,
+                                   completion_tokens=c_tok if r.ok else 0, headers=r.headers,
+                                   is_groq=saturation.is_groq_endpoint(ep))
+            retryable_now = r.retryable or (r.status in (401, 402) and ep is not cands[-1])
+            if (r.status and not retryable_now) or r.ok:
                 return Response(r.status, r.body if r.body is not None else {"raw": r.raw.decode("utf-8", "replace")}, meta)
             attempts.append({"endpoint": ep.id, "status": r.status, "error": r.error})
             last = r
@@ -291,7 +319,7 @@ class App:
         return Response(502, {"error": {"type": "functional_sr_error", "code": "upstream_unavailable",
                                         "message": "every permitted endpoint failed", "attempts": attempts}}, meta)
 
-    def _relay(self, conn, resp, ep=None, t0: float | None = None):
+    def _relay(self, conn, resp, ep=None, t0: float | None = None, est_tokens: int = 256, resp_headers: dict | None = None):
         t_first = None
         text_chars = 0
         usage_tokens = None
@@ -331,14 +359,24 @@ class App:
                 toks = usage_tokens if usage_tokens is not None else (max(1, (text_chars + 3) // 4) if ok and text_chars > 0 else None)
                 self._record_exec(ep, ok=ok, status=resp.status, ttft_s=t_first if ok else None, total_s=total_s,
                                   completion_tokens=toks, error_code=None if ok else f"http_{resp.status}")
+                self.saturation.record(ep.id, status=resp.status, prompt_tokens=est_tokens if ok else 0,
+                                       completion_tokens=toks or 0, headers=resp_headers,
+                                       is_groq=saturation.is_groq_endpoint(ep))
 
     # -- dispatch table --------------------------------------------------------------------------------------------
     def handle(self, method: str, path: str, headers: dict, body: dict | None) -> Response:
         path = path.split("?", 1)[0].rstrip("/") or "/"
+        # Explicit /t0/v1/* mount lets standard OpenAI clients (which cannot set custom X-Privacy-Tier headers)
+        # declare T0 public intent while keeping full fail-closed T2 PII / T4 secret content scanning intact.
+        if path.startswith("/t0/"):
+            path = path[3:] or "/"
+            if _h(headers, "X-Privacy-Tier") is None:
+                headers = {**headers, "X-Privacy-Tier": "T0"}
         if method == "GET":
             return {"/health": self.health, "/v1/health": self.health, "/v1/models": self.models,
                     "/v1/outcomes": self.get_outcomes, "/v1/quota": self.quota_snapshot,
-                    "/quota": self.quota_snapshot}.get(path, lambda: err(404, "not_found", path))()
+                    "/quota": self.quota_snapshot, "/v1/saturation": self.saturation_snapshot,
+                    "/saturation": self.saturation_snapshot}.get(path, lambda: err(404, "not_found", path))()
         if method == "POST":
             if not isinstance(body, dict):
                 return err(400, "invalid_request", "body must be a JSON object")
