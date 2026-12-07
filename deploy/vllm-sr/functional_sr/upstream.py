@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from . import direct
 from .registry import Endpoint
 
 # Our own control fields never reach a provider.
@@ -184,12 +185,14 @@ def upstream_body(ep: Endpoint, body: dict) -> dict:
     requested_model = body.get("model") if isinstance(body.get("model"), str) else ""
     out = {k: v for k, v in body.items() if k not in CONTROL_KEYS}
     out["model"] = ep.model
+    if (ep.base_url or "").rstrip("/") == direct.OR_URL:
+        out["provider"] = direct.openrouter_zero_price_provider()
     return apply_thinking_suppression(ep, out, requested_model=requested_model)
 
 
 def _headers(ep: Endpoint, extra: dict | None = None) -> dict:
     h = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "functional-sr/1", **ep.headers}
-    key = os.environ.get(ep.api_key_env or "")
+    key = direct.resolve_key(ep.api_key_env, ep.env_file)
     if key:
         h["Authorization"] = f"Bearer {key}"
     h.update(extra or {})
@@ -199,7 +202,18 @@ def _headers(ep: Endpoint, extra: dict | None = None) -> dict:
 def _conn(url: str, timeout: float):
     u = urlsplit(url)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-    return cls(u.hostname, u.port, timeout=timeout), u.path.rstrip("/")
+    host = u.hostname or ""
+    # Fast fail-over when a Tailscale peer (e.g. sleeping MBP 100.x.y.z) is unreachable on TCP connect.
+    connect_t = min(timeout, 4.0) if host.startswith("100.") else timeout
+    conn = cls(u.hostname, u.port, timeout=connect_t)
+    if connect_t != timeout:
+        orig_connect = conn.connect
+        def _fast_connect():
+            orig_connect()
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+        conn.connect = _fast_connect
+    return conn, u.path.rstrip("/")
 
 
 def chat(ep: Endpoint, body: dict, timeout: float = 120.0, cancel: Cancel | None = None, extra_headers: dict | None = None) -> Reply:

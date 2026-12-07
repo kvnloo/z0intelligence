@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import outcomes
+from . import direct, outcomes
 from .config import Config
 
 TIERS = ("T0", "T1", "T2", "T3", "T4")
@@ -67,6 +67,7 @@ class Endpoint:
     tools: bool | None = None
     max_concurrency: int = 0
     api_key_env: str | None = None
+    env_file: str | None = None
     headers: dict = field(default_factory=dict)
     configured: bool = True
 
@@ -198,19 +199,60 @@ class Registry:
             cap = (limits.get(b) or {}).get("rpm")
             return (round(cap / max(per_bucket.get(b, 1), 1), 2) if cap else None), None
 
+        direct_specs = direct.load_direct_specs(cfg.sr_config_yaml) if cfg.direct_free else {}
+        env_file_str = str(cfg.env_file) if cfg.env_file else None
+
+        def resolve_direct(name: str) -> tuple[str, str, str | None, dict] | None:
+            spec = direct_specs.get(name)
+            if spec is None:
+                return None
+            d_url, d_model, d_key_env = spec
+            has_key = bool(direct.resolve_key(d_key_env, cfg.env_file))
+            if d_url != direct.KILO_URL and not has_key:
+                return None
+            return d_url, d_model, (d_key_env if has_key else None), {"User-Agent": "vllm-sr-free/1"}
+
         by_model: dict = {}
+        seen_names: set[str] = set()
         for r in alive:
             name = r["name"]
+            seen_names.add(name)
             fam = name.split("-", 1)[1] if "-" in name else name
             hr, why = head(name)
             tool_ok = bool(r.get("tool_call"))
-            e = Endpoint(id=f"vllm-sr/b/{name}", kind="sr_free", base_url=cfg.sr_url, model=f"vllm-sr/b/{name}",
-                         provider=bucket(name), family=fam, router_name=name, pinned=True, tools=tool_ok,
-                         ttft_s=float(r["tool_s"]) if tool_ok and r.get("tool_s") is not None else None,
-                         tps=None, p_accept=0.9 if tool_ok else 0.6, verified=tool_ok, headroom_rpm=hr, blocked=why)
+            d = resolve_direct(name)
+            if d is not None:
+                d_url, d_model, d_key_env, d_hdrs = d
+                e = Endpoint(id=f"vllm-sr/b/{name}", kind="sr_free", base_url=d_url, model=d_model,
+                             provider=bucket(name), family=fam, router_name=name, pinned=True, tools=tool_ok,
+                             ttft_s=float(r["tool_s"]) if tool_ok and r.get("tool_s") is not None else None,
+                             tps=None, p_accept=0.9 if tool_ok else 0.6, verified=tool_ok, headroom_rpm=hr, blocked=why,
+                             api_key_env=d_key_env, env_file=env_file_str, headers=d_hdrs)
+            else:
+                e = Endpoint(id=f"vllm-sr/b/{name}", kind="sr_free", base_url=cfg.sr_url, model=f"vllm-sr/b/{name}",
+                             provider=bucket(name), family=fam, router_name=name, pinned=True, tools=tool_ok,
+                             ttft_s=float(r["tool_s"]) if tool_ok and r.get("tool_s") is not None else None,
+                             tps=None, p_accept=0.9 if tool_ok else 0.6, verified=tool_ok, headroom_rpm=hr, blocked=why)
             self._add(e)
             if e.id in self.endpoints:
                 by_model.setdefault(fam, []).append(e)
+        if cfg.direct_free:
+            for name in sorted(direct.BUILTIN_GROQ_DIRECT):
+                if name in seen_names:
+                    continue
+                d = resolve_direct(name)
+                if d is None:
+                    continue
+                d_url, d_model, d_key_env, d_hdrs = d
+                fam = name.split("-", 1)[1] if "-" in name else name
+                hr, why = head(name)
+                e = Endpoint(id=f"vllm-sr/b/{name}", kind="sr_free", base_url=d_url, model=d_model,
+                             provider=bucket(name), family=fam, router_name=name, pinned=True, tools=True,
+                             ttft_s=0.4, tps=None, p_accept=0.85, verified=True, headroom_rpm=hr, blocked=why,
+                             api_key_env=d_key_env, env_file=env_file_str, headers=d_hdrs)
+                self._add(e)
+                if e.id in self.endpoints:
+                    by_model.setdefault(fam, []).append(e)
         for fam, hosts in by_model.items():
             ts = [h.ttft_s for h in hosts if h.ttft_s is not None]
             hs = [h.headroom_rpm for h in hosts if h.headroom_rpm is not None]

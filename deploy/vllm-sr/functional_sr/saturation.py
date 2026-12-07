@@ -35,9 +35,12 @@ DAILY_SATURATION_FRACTION = 0.99
 DEFAULT_GROQ_429_COOLDOWN_S = 12.0
 DEFAULT_GENERIC_429_COOLDOWN_S = 60.0
 MAX_429_COOLDOWN_S = 300.0
+MAX_DAILY_429_COOLDOWN_S = 3600.0
 AUTH_BLOCK_S = 3600.0
 
 _DUR_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)", re.I)
+_DAILY_429_RE = re.compile(r"tokens per day|requests per day|\bTPD\b|\bRPD\b|daily", re.I)
+_TRY_AGAIN_RE = re.compile(r"try again in\s+([0-9a-zA-Z.\s]+?)(?:\.|,|\)|$)", re.I)
 
 # Tiered free quality priorities (lower index = higher priority within its tier).
 GROQ_QUALITY_ORDER = (
@@ -238,6 +241,7 @@ class SaturationTracker:
         headers: Mapping[str, Any] | None = None,
         now: float | None = None,
         is_groq: bool = False,
+        error_text: str = "",
     ) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
         tot_tok = max(0, int(prompt_tokens or 0)) + max(0, int(completion_tokens or 0))
@@ -281,10 +285,19 @@ class SaturationTracker:
                 self._prune_minute_locked(ep_id, ts)
             elif status == 429:
                 st["err_429_today"] = int(st.get("err_429_today", 0)) + 1
-                wait_s = retry_after if retry_after is not None else (rst_t if (is_groq and rst_t is not None) else None)
+                is_daily = bool(error_text and _DAILY_429_RE.search(error_text))
+                body_wait = None
+                if error_text:
+                    m_wait = _TRY_AGAIN_RE.search(error_text)
+                    if m_wait:
+                        body_wait = parse_duration_s(m_wait.group(1))
+                wait_s = retry_after if retry_after is not None else (
+                    body_wait if body_wait is not None else (rst_t if (is_groq and rst_t is not None) else None)
+                )
                 if wait_s is None:
-                    wait_s = DEFAULT_GROQ_429_COOLDOWN_S if is_groq else DEFAULT_GENERIC_429_COOLDOWN_S
-                wait_s = max(2.0, min(MAX_429_COOLDOWN_S, float(wait_s)))
+                    wait_s = 600.0 if is_daily else (DEFAULT_GROQ_429_COOLDOWN_S if is_groq else DEFAULT_GENERIC_429_COOLDOWN_S)
+                cap_s = MAX_DAILY_429_COOLDOWN_S if is_daily else MAX_429_COOLDOWN_S
+                wait_s = max(2.0, min(cap_s, float(wait_s)))
                 st["cooldown_until"] = round(ts + wait_s, 3)
             elif status in (401, 402):
                 st["auth_blocked_until"] = round(ts + AUTH_BLOCK_S, 3)
