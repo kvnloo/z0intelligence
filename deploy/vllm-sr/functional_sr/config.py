@@ -55,13 +55,15 @@ class Config:
     sr_shadow_url: str = DEFAULT_SR_SHADOW
     boat_url: str = DEFAULT_BOAT
     local_url: str = DEFAULT_LOCAL
-    local_models: tuple = ("qwen3-8b-q4km",)
+    local_models: tuple = ("qwen3.5-4b-q4km",)
+    discover_local: bool = False
     live_json: Path = field(default_factory=lambda: Path.home() / ".local/state/routing/live.json")
     routing_json: Path | None = None
     boat_best: Path = field(default_factory=lambda: Path.home() / ".local/state/boat-lane/srfree/best.json")
     pool_json: Path = field(default_factory=lambda: SR_DIR / "pool.json")
     limits_json: Path = field(default_factory=lambda: SR_DIR / "limits.json")
     pace_json: Path = field(default_factory=lambda: Path.home() / ".z0int/state/posture/free-pace.json")
+    outcomes_jsonl: Path | None = None
     seats: list = field(default_factory=list)
     lam: float = 1.0                  # O14 lambda (unmeasured, agreed 2026-10-24)
     live_stale_min: float = 90.0      # live.json older than this is "stale": paid pace unknown, treated as caution
@@ -84,6 +86,14 @@ class Config:
         c.local_url = _norm(env.get("FUNCTIONAL_SR_LOCAL_URL", c.local_url))
         if env.get("FUNCTIONAL_SR_LOCAL_MODELS"):
             c.local_models = tuple(m for m in env["FUNCTIONAL_SR_LOCAL_MODELS"].split(",") if m)
+        c.discover_local = env.get("FUNCTIONAL_SR_DISCOVER_LOCAL", "1").strip().lower() not in ("0", "false", "no", "off")
+        out_env = env.get("FUNCTIONAL_SR_OUTCOMES_JSONL")
+        if out_env is None:
+            c.outcomes_jsonl = Path.home() / ".local/state/functional-sr/outcomes.jsonl"
+        elif out_env.strip():
+            c.outcomes_jsonl = Path(out_env).expanduser()
+        else:
+            c.outcomes_jsonl = None
         for attr, key in (("live_json", "FUNCTIONAL_SR_LIVE_JSON"), ("boat_best", "FUNCTIONAL_SR_BOAT_BEST"),
                           ("pool_json", "FUNCTIONAL_SR_POOL_JSON"), ("limits_json", "FUNCTIONAL_SR_LIMITS_JSON"),
                           ("pace_json", "FUNCTIONAL_SR_PACE_JSON")):

@@ -35,6 +35,11 @@ def main(argv=None) -> int:
         p.add_argument("--yaml-only", action="store_true")
     p = sub.add_parser("plist", help="print the LaunchAgent plist rendered for this checkout (install only through the pc card)")
     p.add_argument("--repo", default=str(HERE.parents[2]))
+    p = sub.add_parser("local-plist", help="print the LaunchAgent plist for Studio local llama-server on :11530")
+    p.add_argument("--model-path", default="/Volumes/storage/models/gguf/Qwen3.5-4B-Q4_K_M.gguf")
+    p.add_argument("--alias", default="qwen3.5-4b-q4km")
+    p.add_argument("--port", type=int, default=11530)
+    sub.add_parser("outcomes", help="summarize recency-decayed execution & verified outcome stats")
     a = ap.parse_args(argv)
     cfg = Config.from_env()
     app = server.App(cfg)
@@ -63,6 +68,13 @@ def main(argv=None) -> int:
         tpl = (HERE / "com.zer0.functional-sr.plist.template").read_text()
         print(tpl.replace("{{REPO}}", a.repo).replace("{{PORT}}", str(cfg.port)).replace("{{HOME}}", str(Path.home())), end="")
         return 0
+    if a.cmd == "local-plist":
+        tpl = (HERE / "com.zer0.local-slm.plist.template").read_text()
+        print(tpl.replace("{{MODEL_PATH}}", a.model_path).replace("{{MODEL_ALIAS}}", a.alias)
+                 .replace("{{PORT}}", str(a.port)).replace("{{HOME}}", str(Path.home())), end="")
+        return 0
+    if a.cmd == "outcomes":
+        return emit(app.get_outcomes())
     return 2
 
 

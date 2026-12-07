@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import aodl_bridge, security, tokenomics, upstream
+from . import aodl_bridge, outcomes, security, tokenomics, upstream
 from .config import Config
 from .registry import TIERS, Registry, tier_rank
 
@@ -52,8 +52,14 @@ def _truthy(v) -> bool | None:
 class App:
     def __init__(self, cfg: Config, chat=upstream.chat):
         self.cfg, self.chat = cfg, chat
+        self.outcomes = outcomes.OutcomeStore(cfg.outcomes_jsonl)
         self._snap, self._at, self._lock = None, 0.0, threading.Lock()
         self.started = time.time()
+
+    def invalidate_snapshot(self):
+        with self._lock:
+            self._snap = None
+            self._at = 0.0
 
     def snapshot(self):
         with self._lock:
@@ -76,9 +82,13 @@ class App:
               for k, v in probes.items()}
         seats = [e for e in reg.endpoints.values() if e.kind == "paid"]
         down = [k for k, v in up.items() if not v["ok"] and k != "mbp_shadow"]
+        out_sum = self.outcomes.summary()
         return Response(200, {"status": "ok" if not down else "degraded", "control_plane": "up", "uptime_s": round(time.time() - self.started, 1),
                               "upstreams": up, "live_json": live.public(), "endpoints": len(reg.endpoints),
-                              "seats_configured": sum(1 for s in seats if s.configured), "seats": len(seats), "notes": reg.notes})
+                              "seats_configured": sum(1 for s in seats if s.configured), "seats": len(seats),
+                              "outcomes": {"records": out_sum["records"], "endpoints_measured": out_sum["endpoints_measured"],
+                                           "endpoints_verified": out_sum["endpoints_verified"]},
+                              "notes": reg.notes})
 
     def models(self) -> Response:
         reg, _ = self.snapshot()
@@ -110,6 +120,34 @@ class App:
         if not plan["ok"] and "error" in plan:
             return Response(403, {"error": plan["error"]})
         return Response(200 if plan["ok"] else 409, plan)
+
+    def get_outcomes(self) -> Response:
+        return Response(200, self.outcomes.summary())
+
+    def post_outcomes(self, body: dict) -> Response:
+        items = body.get("outcomes") if isinstance(body.get("outcomes"), list) else [body]
+        if not items or len(items) > 256:
+            return err(400, "invalid_request", "outcomes batch must contain 1..256 items")
+        recorded = []
+        for idx, item in enumerate(items):
+            if not isinstance(item, dict):
+                return err(400, "invalid_outcome", f"item {idx} must be a JSON object")
+            try:
+                rec = self.outcomes.record_verified(
+                    endpoint=item.get("endpoint", ""),
+                    verified_success=item.get("verified_success"),
+                    verification_source=item.get("verification_source", ""),
+                    task_type=item.get("task_type", "default"),
+                    ttft_s=item.get("ttft_s"),
+                    tps=item.get("tps"),
+                    receipt_ref=item.get("receipt_ref"),
+                    ts=item.get("ts"),
+                )
+            except ValueError as e:
+                return err(400, "invalid_outcome", str(e), index=idx)
+            recorded.append(rec)
+        self.invalidate_snapshot()
+        return Response(200, {"ok": True, "recorded": len(recorded), "outcomes": recorded})
 
     def classify(self, body: dict, headers: dict) -> Response:
         try:
@@ -171,23 +209,43 @@ class App:
                                                   refused=[{"endpoint": e, "code": x.code} for e, x in refused[:12]]), meta)
         return self._dispatch(cands, body, meta, bool(body.get("stream")))
 
+    def _record_exec(self, ep, *, ok: bool, status: int, ttft_s: float | None = None, total_s: float | None = None,
+                     completion_tokens: int | None = None, error_code: str | None = None):
+        if self.cfg.outcomes_jsonl is None:
+            return
+        try:
+            self.outcomes.record_execution(
+                endpoint=ep.id, model=ep.model, endpoint_kind=ep.kind, ok=ok, status=status,
+                ttft_s=ttft_s, total_s=total_s, completion_tokens=completion_tokens, error_code=error_code,
+            )
+            if not ok or not ep.measured:
+                self.invalidate_snapshot()
+        except (OSError, ValueError):
+            pass
+
     def _dispatch(self, cands, body, meta, stream: bool) -> Response:
         attempts, last = [], None
         for ep in cands[: self.cfg.fallback_attempts]:
             meta = {**meta, "X-Functional-SR-Endpoint": ep.id, "X-Functional-SR-Kind": ep.kind, "X-Functional-SR-Attempts": str(len(attempts) + 1)}
             if stream:
+                t0 = time.monotonic()
                 try:
                     conn, resp = upstream.open_stream(ep, body, self.cfg.request_timeout)
                 except OSError as e:
+                    self._record_exec(ep, ok=False, status=0, total_s=time.monotonic() - t0, error_code=type(e).__name__)
                     attempts.append({"endpoint": ep.id, "error": f"{type(e).__name__}: {e}"})
                     continue
                 if resp.status in (408, 413, 429, 500, 502, 503, 504, 529) and ep is not cands[-1]:
+                    self._record_exec(ep, ok=False, status=resp.status, total_s=time.monotonic() - t0, error_code=f"http_{resp.status}")
                     attempts.append({"endpoint": ep.id, "status": resp.status})
                     conn.close()
                     continue
                 return Response(resp.status, headers=meta | {"Content-Type": resp.getheader("Content-Type", "text/event-stream")},
-                                stream=self._relay(conn, resp))
+                                stream=self._relay(conn, resp, ep, t0))
             r = self.chat(ep, body, self.cfg.request_timeout)
+            toks = outcomes.estimate_completion_tokens(r.body, r.text) if r.ok else None
+            self._record_exec(ep, ok=r.ok, status=r.status, ttft_s=r.elapsed if r.ok else None, total_s=r.elapsed,
+                              completion_tokens=toks, error_code=None if r.ok else (r.error or f"http_{r.status}"))
             if r.status and not r.retryable or r.ok:
                 return Response(r.status, r.body if r.body is not None else {"raw": r.raw.decode("utf-8", "replace")}, meta)
             attempts.append({"endpoint": ep.id, "status": r.status, "error": r.error})
@@ -197,28 +255,60 @@ class App:
         return Response(502, {"error": {"type": "functional_sr_error", "code": "upstream_unavailable",
                                         "message": "every permitted endpoint failed", "attempts": attempts}}, meta)
 
-    @staticmethod
-    def _relay(conn, resp):
+    def _relay(self, conn, resp, ep=None, t0: float | None = None):
+        t_first = None
+        text_chars = 0
+        usage_tokens = None
+        buf = b""
         try:
             while True:
                 chunk = resp.read1(8192)
                 if not chunk:
                     break
+                if t_first is None and t0 is not None:
+                    t_first = time.monotonic() - t0
+                if ep is not None:
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        line = line.strip()
+                        if line.startswith(b"data: ") and line != b"data: [DONE]":
+                            try:
+                                obj = json.loads(line[6:])
+                                if isinstance(obj, dict):
+                                    u = obj.get("usage")
+                                    if isinstance(u, dict) and isinstance(u.get("completion_tokens"), (int, float)):
+                                        usage_tokens = int(u["completion_tokens"])
+                                    for ch in obj.get("choices") or ():
+                                        delta = (ch or {}).get("delta") or {}
+                                        c = delta.get("content")
+                                        if isinstance(c, str):
+                                            text_chars += len(c)
+                            except ValueError:
+                                pass
                 yield chunk
         finally:
             conn.close()
+            if ep is not None and t0 is not None:
+                total_s = time.monotonic() - t0
+                ok = 200 <= resp.status < 300
+                toks = usage_tokens if usage_tokens is not None else (max(1, (text_chars + 3) // 4) if ok and text_chars > 0 else None)
+                self._record_exec(ep, ok=ok, status=resp.status, ttft_s=t_first if ok else None, total_s=total_s,
+                                  completion_tokens=toks, error_code=None if ok else f"http_{resp.status}")
 
     # -- dispatch table --------------------------------------------------------------------------------------------
     def handle(self, method: str, path: str, headers: dict, body: dict | None) -> Response:
         path = path.split("?", 1)[0].rstrip("/") or "/"
         if method == "GET":
-            return {"/health": self.health, "/v1/health": self.health, "/v1/models": self.models}.get(path, lambda: err(404, "not_found", path))()
+            return {"/health": self.health, "/v1/health": self.health, "/v1/models": self.models,
+                    "/v1/outcomes": self.get_outcomes}.get(path, lambda: err(404, "not_found", path))()
         if method == "POST":
             if not isinstance(body, dict):
                 return err(400, "invalid_request", "body must be a JSON object")
             table = {"/v1/chat/completions": lambda: self.chat_completions(body, headers),
                      "/v1/lanes": lambda: self.lanes(body, headers),
                      "/v1/classify": lambda: self.classify(body, headers),
+                     "/v1/outcomes": lambda: self.post_outcomes(body),
                      "/v1/topology/run": lambda: self._topology(body, headers, False),
                      "/v1/topology/compile": lambda: self._topology(body, headers, True)}
             fn = table.get(path)

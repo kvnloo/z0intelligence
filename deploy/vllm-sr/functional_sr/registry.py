@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import outcomes
 from .config import Config
 
 TIERS = ("T0", "T1", "T2", "T3", "T4")
@@ -52,6 +53,10 @@ class Endpoint:
     ttft_s: float | None = None
     tps: float | None = None
     p_accept: float = 0.9
+    p_accept_source: str = "prior"
+    effective_n: float = 0.0
+    verified_rate: float | None = None
+    exec_rate: float | None = None
     quality: float | None = None
     verified: bool = False
     headroom_rpm: float | None = None
@@ -90,7 +95,9 @@ class Endpoint:
         return {"id": self.id, "object": "model", "owned_by": self.provider, "tier": self.ceiling,
                 "tiers": list(TIERS[: tier_rank(self.ceiling) + 1]), "endpoint_kind": self.kind, "model": self.model,
                 "ttft_s": self.ttft_s, "tps": self.tps, "measured": self.measured, "verified": self.verified,
-                "p_accept": self.p_accept, "quality": self.quality, "headroom_rpm": self.headroom_rpm,
+                "p_accept": self.p_accept, "p_accept_source": self.p_accept_source, "effective_n": self.effective_n,
+                "verified_rate": self.verified_rate, "exec_rate": self.exec_rate,
+                "quality": self.quality, "headroom_rpm": self.headroom_rpm,
                 "blocked": self.blocked, "pinned": self.pinned, "configured": self.configured,
                 "seat_kind": self.seat_kind, "lane": self.lane}
 
@@ -202,8 +209,17 @@ class Registry:
             self._add(Endpoint(id=f"boat/{mid}", kind="boat", base_url=cfg.boat_url, model=mid, provider=f"boat-{mid.split('/')[0]}",
                                family=mid.split("/", 1)[-1], pinned=True, verified=True, p_accept=max(min(rel, 1.0), 0.05),
                                quality=row.get("quality_hard"), ttft_s=row.get("total_p50"), tps=None))
-        # local llama-server on Studio
-        for m in cfg.local_models:
+        # local llama-server on Studio (auto-discover live /v1/models when enabled; fallback to cfg.local_models)
+        local_ids = list(cfg.local_models)
+        if cfg.discover_local and cfg.local_url:
+            from . import upstream
+            probe = upstream.get_json(cfg.local_url + "/models", min(cfg.probe_timeout, 0.5))
+            if probe.get("ok") and isinstance(probe.get("data"), dict):
+                discovered = [str(m.get("id")).strip() for m in (probe["data"].get("data") or [])
+                              if isinstance(m, dict) and str(m.get("id") or "").strip()]
+                if discovered:
+                    local_ids = discovered
+        for m in local_ids:
             self._add(Endpoint(id=f"local/{m}", kind="local", base_url=cfg.local_url, model=m, provider="local", family=m,
                                pinned=True, verified=True, p_accept=0.98))
         # paid seats (dispatched to a bridge; never through vllm-sr)
@@ -215,3 +231,33 @@ class Registry:
                                ttft_s=s.get("ttft_s"), tps=s.get("tps"), api_key_env=s.get("api_key_env"),
                                headers=dict(s.get("headers") or {}), configured=bool(url),
                                max_concurrency=int(s.get("max_concurrency", 0))))
+        self._apply_outcomes()
+
+    def _apply_outcomes(self):
+        if self.cfg.outcomes_jsonl is None:
+            return
+        agg, _ = outcomes.OutcomeStore(self.cfg.outcomes_jsonl).aggregate(self.now)
+        if not agg:
+            return
+        for ident, st in agg.items():
+            ep = self.endpoints.get(ident)
+            if ep is not None:
+                outcomes.apply_to_endpoint(ep, st)
+        # Propagate observed metrics from pinned vllm-sr/b/<host> endpoints up to vllm-sr/m/<family> when unmeasured directly.
+        for ep in self.endpoints.values():
+            if ep.kind == "sr_free" and not ep.pinned and not ep.cascade and ep.id not in agg:
+                kids = [h for h in self.endpoints.values() if h.kind == "sr_free" and h.pinned and h.family == ep.family and h.id in agg]
+                if not kids:
+                    continue
+                k_ttfts = [h.ttft_s for h in kids if h.ttft_s is not None]
+                k_tps = [h.tps for h in kids if h.tps is not None]
+                if k_ttfts:
+                    ep.ttft_s = min(k_ttfts)
+                if k_tps:
+                    ep.tps = max(k_tps)
+                best = max(kids, key=lambda h: (h.p_accept_source == "verified", h.effective_n, h.p_accept))
+                ep.p_accept = best.p_accept
+                ep.p_accept_source = best.p_accept_source
+                ep.effective_n = round(sum(h.effective_n for h in kids), 3)
+                ep.verified_rate = best.verified_rate
+                ep.exec_rate = best.exec_rate

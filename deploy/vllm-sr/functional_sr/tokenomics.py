@@ -235,6 +235,7 @@ def plan_lanes(reg: Registry, live: Live, cfg: Config, lanes: int, models: int |
                 "headers": {"X-Privacy-Tier": cls.declared or tier, "X-Allow-Paid": "true" if allow_paid else "false",
                             "X-Functional-SR-Lane": str(len(out)), **({"X-Privacy-Sanitized": sanitized} if cls.sanitized_by else {})},
                 "est_ttft_s": e.eff_ttft(), "est_tps": e.eff_tps(), "measured": e.measured,
+                "p_accept": e.p_accept, "p_accept_source": e.p_accept_source, "effective_n": e.effective_n,
                 "o14": round(s.score, 4), "burn_pace": s.burn["burn_pace"], "band": s.burn["band"],
                 "_headroom_rpm": hr, "rpm_budget": None, "quota_headroom_pct": s.burn["quota_headroom_pct"],
                 "max_concurrency": e.max_concurrency})
