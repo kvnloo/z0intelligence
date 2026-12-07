@@ -15,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from functional_sr import aodl_bridge as ab  # noqa: E402
+from functional_sr import quota as fsr_quota  # noqa: E402
 from functional_sr import security as sec  # noqa: E402
 from functional_sr import server as srv  # noqa: E402
 from functional_sr import tokenomics as tk  # noqa: E402
@@ -1342,3 +1343,150 @@ def test_zero_thinking_injection_routes_payloads_backends_and_opt_in(world):
     st, _, h = chat(world, "vllm-sr/free-classify", "label", **{"X-Privacy-Tier": "T0"})
     assert st == 200 and h["X-Functional-SR-Kind"] == "boat"
     assert world.boat.calls[-1]["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+# --- /v1/quota (T3 Code / Elements HTTP quota source for sr:free) ------------------------------------------------
+def test_sr_free_quota_deduplicates_providers_merges_cooling_and_pace(tmp_path):
+    now = 1_800_000_000.0
+    pool_path = tmp_path / "pool.json"
+    limits_path = tmp_path / "limits.json"
+    pace_path = tmp_path / "free-pace.json"
+    best_path = tmp_path / "best.json"
+
+    pool_path.write_text(json.dumps({
+        "rows": [
+            {"name": "or-nemotron-3.5-super-vl", "tool_status": 200, "tool_call": True, "tool_s": 0.7},
+            {"name": "or-nemotron-nano-omni", "tool_status": 200, "tool_call": True, "tool_s": 1.2},
+            {"name": "or-dots-3-note", "tool_status": 200, "tool_call": True, "tool_s": 1.3},
+            {"name": "nim-nemotron-3.5-lightning", "tool_status": 200, "tool_call": True, "tool_s": 2.0},
+            {"name": "groq-gpt-oss-120b", "tool_status": 200, "tool_call": True, "tool_s": 0.5},
+            {"name": "groq-gpt-oss-20b", "tool_status": 200, "tool_call": True, "tool_s": 0.4},
+            {"name": "cohere-command-a-plus", "tool_status": 200, "tool_call": True, "tool_s": 0.6},
+            {"name": "nim-gemma-4-31b", "tool_status": 200, "tool_call": True, "tool_s": 0.5},  # O19 Google ban
+        ]
+    }))
+    limits_path.write_text(json.dumps({
+        "models": [
+            {"provider": "groq", "model": "openai/gpt-oss-120b", "rpm": 30, "rpd": 1000},
+            {"provider": "groq", "model": "openai/gpt-oss-20b", "rpm": 30, "rpd": 1000},
+        ],
+        "accounts": {
+            "openrouter": {"rpm": 20, "rpd": 1000},
+            "nim": {"rpm": 40},
+            "cohere": {"rpm": 20, "rpd": 33},
+        },
+    }))
+    pace_path.write_text(json.dumps({
+        "blocked": {
+            "or-dots-3-note": {"until": now + 600, "why": "429: rate limit"},
+        },
+        "usage": {
+            "groq-gpt-oss-20b": {"rpm": 15, "rpd": 100},  # 50% of 30 rpm cap
+        },
+    }))
+    best_path.write_text(json.dumps({
+        "rows": {
+            # Overlaps with or-nemotron-3.5-super-vl -> merges into 1 model
+            "openrouter/nvidia/nemotron-3.5-super-vl:free": {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 2.1},
+            # Overlaps with or-nemotron-nano-omni -> merges into 1 model
+            "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 2.5},
+            # Boat-only OpenRouter model
+            "openrouter/particle-ai/particle-1:free": {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 3.0},
+            # Overlaps with nim-nemotron-3.5-lightning (nvidia -> nim canonicalization)
+            "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b": {"quality_hard": 1.0, "reliability": 1.0, "total_p50": 4.0},
+        }
+    }))
+
+    cfg = Config(pool_json=pool_path, limits_json=limits_path, pace_json=pace_path, boat_best=best_path, outcomes_jsonl=None)
+    reg = Registry(cfg, now=now)
+    boat_health = {
+        "cooling": [
+            "openrouter/nvidia/nemotron-3.5-super-vl:free",
+            "openrouter/particle-ai/particle-1:free",
+        ]
+    }
+    outcome_rows = [
+        # Recent 429 on groq-gpt-oss-120b -> cooling
+        {"kind": "execution", "endpoint": "vllm-sr/b/groq-gpt-oss-120b", "ok": False, "status": 429, "ts": now - 60},
+        # Auth failure on cohere-command-a-plus -> auth_error
+        {"kind": "execution", "endpoint": "vllm-sr/b/cohere-command-a-plus", "ok": False, "status": 401, "ts": now - 120},
+        # Older 429 on nim-nemotron-3.5-lightning superseded by newer 200 -> recovered!
+        {"kind": "execution", "endpoint": "vllm-sr/b/nim-nemotron-3.5-lightning", "ok": False, "status": 429, "ts": now - 90},
+        {"kind": "execution", "endpoint": "vllm-sr/b/nim-nemotron-3.5-lightning", "ok": True, "status": 200, "ts": now - 10},
+    ]
+
+    snap = fsr_quota.build_quota_snapshot(reg, cfg, now=now, boat_health=boat_health, outcome_rows=outcome_rows)
+    assert snap["version"] == 1
+    by_id = {a["id"]: a for a in snap["accounts"]}
+    assert set(by_id) == {"openrouter", "groq", "nim", "cohere"}
+    # No Google/Gemini leaked anywhere
+    assert "gemma" not in json.dumps(snap).lower()
+    assert "google" not in json.dumps(snap).lower()
+
+    # OpenRouter: 4 distinct models (super-vl merged, nano-omni merged, dots-3-note mbp-only, particle-1 boat-only)
+    or_acct = by_id["openrouter"]
+    assert or_acct["label"] == "OpenRouter"
+    assert or_acct["weight"] == 4
+    or_win = or_acct["windows"][0]
+    or_parts = {p["label"]: p for p in or_win["partitions"]}
+    assert set(or_parts) == {"nemotron-3.5-super-vl", "nemotron-nano-omni", "dots-3-note", "particle-1"}
+    assert or_parts["nemotron-nano-omni"]["usedPercent"] == 0 and or_parts["nemotron-nano-omni"]["status"] == "ready"
+    # super-vl: boat cooling (100) + mbp ready (0) => 50% degraded
+    assert or_parts["nemotron-3.5-super-vl"]["usedPercent"] == 50 and or_parts["nemotron-3.5-super-vl"]["status"] == "degraded"
+    # dots-3-note: free-pace blocked (100) with resetsAt
+    assert or_parts["dots-3-note"]["usedPercent"] == 100 and or_parts["dots-3-note"]["status"] == "cooling"
+    assert "resetsAt" in or_parts["dots-3-note"]
+    # particle-1: boat-only cooling (100)
+    assert or_parts["particle-1"]["usedPercent"] == 100 and or_parts["particle-1"]["status"] == "cooling"
+    # Mean usedPercent across 4 models: (0 + 50 + 100 + 100) / 4 = 62.5 -> 62 or 63
+    assert or_win["usedPercent"] in (62, 63)
+    assert or_win["resetsAt"] == or_parts["dots-3-note"]["resetsAt"]
+
+    # NIM: mbp + boat nvidia merged into 1 model, recovered from earlier 429 by newer 200
+    nim_acct = by_id["nim"]
+    assert nim_acct["label"] == "NVIDIA NIM"
+    assert nim_acct["weight"] == 1
+    assert nim_acct["windows"][0]["usedPercent"] == 0
+    assert nim_acct["windows"][0]["partitions"][0]["status"] == "ready"
+
+    # Groq: 2 models — gpt-oss-120b cooling (100% from recent 429) + gpt-oss-20b at 50% rpm usage -> 75% provider used
+    groq_acct = by_id["groq"]
+    assert groq_acct["weight"] == 2
+    groq_parts = {p["label"]: p for p in groq_acct["windows"][0]["partitions"]}
+    assert groq_parts["gpt-oss-120b"]["usedPercent"] == 100 and groq_parts["gpt-oss-120b"]["status"] == "cooling"
+    assert groq_parts["gpt-oss-20b"]["usedPercent"] == 50 and groq_parts["gpt-oss-20b"]["status"] == "ready"
+    assert groq_acct["windows"][0]["usedPercent"] == 75
+
+    # Cohere: 1 model with recent 401 -> auth_error, 100% used
+    cohere_acct = by_id["cohere"]
+    assert cohere_acct["weight"] == 1
+    assert cohere_acct["windows"][0]["usedPercent"] == 100
+    assert cohere_acct["windows"][0]["partitions"][0]["status"] == "auth_error"
+
+
+def test_http_quota_endpoint_serves_v1_schema(world):
+    # Direct App.handle check for both /v1/quota and /quota aliases
+    r1 = world.app.handle("GET", "/v1/quota", {}, None)
+    r2 = world.app.handle("GET", "/quota", {}, None)
+    assert r1.status == 200 and r2.status == 200
+    assert r1.body["version"] == 1
+    assert isinstance(r1.body["accounts"], list) and len(r1.body["accounts"]) >= 1
+    for acct in r1.body["accounts"]:
+        assert acct["id"] and acct["label"] and acct["weight"] >= 1
+        assert len(acct["windows"]) == 1
+        win = acct["windows"][0]
+        assert 0 <= win["usedPercent"] <= 100
+        assert len(win["partitions"]) == acct["weight"]
+    # Also verify over live loopback HTTP
+    world.cfg.host, world.cfg.port = "127.0.0.1", 0
+    httpd, _ = srv.build_server(world.cfg, world.app)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        port = httpd.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/quota", timeout=3) as resp:
+            data = json.loads(resp.read().decode())
+        assert data["version"] == 1 and data["accounts"] == r1.body["accounts"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

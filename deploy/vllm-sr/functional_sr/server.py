@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import aodl_bridge, outcomes, security, tokenomics, upstream
+from . import aodl_bridge, outcomes, quota, security, tokenomics, upstream
 from .config import Config
 from .registry import TIERS, Registry, _extract_model_ids, tier_rank
 
@@ -53,16 +53,20 @@ def _truthy(v) -> bool | None:
 
 
 class App:
-    def __init__(self, cfg: Config, chat=upstream.chat):
+    def __init__(self, cfg: Config, chat=upstream.chat, boat_health_fn=None):
         self.cfg, self.chat = cfg, chat
+        self._boat_health_fn = boat_health_fn
         self.outcomes = outcomes.OutcomeStore(cfg.outcomes_jsonl)
         self._snap, self._at, self._lock = None, 0.0, threading.Lock()
+        self._boat_health, self._boat_health_at = None, 0.0
         self.started = time.time()
 
     def invalidate_snapshot(self):
         with self._lock:
             self._snap = None
             self._at = 0.0
+            self._boat_health = None
+            self._boat_health_at = 0.0
 
     def snapshot(self):
         with self._lock:
@@ -101,6 +105,33 @@ class App:
                  "endpoint_kind": "virtual", "description": d} for m, (t, d) in VIRTUAL.items()]
         data += [e.public() for e in sorted(reg.endpoints.values(), key=lambda e: (e.kind, e.id))]
         return Response(200, {"object": "list", "data": data})
+
+    def _fetch_boat_health(self) -> dict | None:
+        if self._boat_health_fn is not None:
+            return self._boat_health_fn()
+        url = quota.boat_health_url(self.cfg.boat_url)
+        if not url:
+            return None
+        with self._lock:
+            if self._boat_health is not None and time.monotonic() - self._boat_health_at <= SNAP_TTL:
+                return self._boat_health
+        res = upstream.get_json(url, min(self.cfg.probe_timeout, 1.5))
+        data = res.get("data") if res.get("ok") and isinstance(res.get("data"), dict) else None
+        with self._lock:
+            self._boat_health = data
+            self._boat_health_at = time.monotonic()
+        return data
+
+    def quota_snapshot(self) -> Response:
+        reg, _ = self.snapshot()
+        payload = quota.build_quota_snapshot(
+            reg,
+            self.cfg,
+            now=time.time(),
+            boat_health=self._fetch_boat_health(),
+            outcome_rows=self.outcomes.read_records(),
+        )
+        return Response(200, payload)
 
     # -- POST ------------------------------------------------------------------------------------------------------
     def _tier_args(self, body: dict, headers: dict):
@@ -306,7 +337,8 @@ class App:
         path = path.split("?", 1)[0].rstrip("/") or "/"
         if method == "GET":
             return {"/health": self.health, "/v1/health": self.health, "/v1/models": self.models,
-                    "/v1/outcomes": self.get_outcomes}.get(path, lambda: err(404, "not_found", path))()
+                    "/v1/outcomes": self.get_outcomes, "/v1/quota": self.quota_snapshot,
+                    "/quota": self.quota_snapshot}.get(path, lambda: err(404, "not_found", path))()
         if method == "POST":
             if not isinstance(body, dict):
                 return err(400, "invalid_request", "body must be a JSON object")
