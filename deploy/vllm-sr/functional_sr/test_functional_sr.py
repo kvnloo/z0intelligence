@@ -962,6 +962,132 @@ def test_cli_plist_and_classify(capsys, monkeypatch, tmp_path):
     assert cli.main(["plist", "--repo", "/opt/z0int"]) == 0
     out = capsys.readouterr().out
     assert "<string>/opt/z0int/deploy/vllm-sr</string>" in out and "<string>9999</string>" in out and "com.zer0.functional-sr" in out and "{{" not in out
+    assert cli.main(["local-plist", "--port", "11530", "--alias", "qwen3.5-4b-q4km"]) == 0
+    lout = capsys.readouterr().out
+    assert "com.zer0.local-slm" in lout and "qwen3.5-4b-q4km" in lout and "11530" in lout and "{{" not in lout
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO("reach me at a@b.co"))
     assert cli.main(["classify", "--tier", "T0"]) == 0
     assert json.loads(capsys.readouterr().out)["effective"] == "T2"
+
+
+# =============================================================== closed-loop outcomes & local discovery ============
+def test_outcome_decay_and_epistemic_separation(tmp_path):
+    from functional_sr import outcomes
+
+    store = outcomes.OutcomeStore(tmp_path / "outcomes.jsonl")
+    now = 1_800_000_000.0
+    # 1-day half-life check
+    assert abs(outcomes.decay_weight(0.0) - 1.0) < 1e-9
+    assert abs(outcomes.decay_weight(86400.0) - 0.5) < 1e-9
+    assert abs(outcomes.decay_weight(172800.0) - 0.25) < 1e-9
+
+    # Ambient 200 OK never inflates p_accept above prior (0.6 -> stays 0.6), but records latency/TPS
+    for i in range(6):
+        store.record_execution(endpoint="vllm-sr/b/groq-gpt-oss-120b", ok=True, status=200,
+                               ttft_s=0.25, total_s=0.5, completion_tokens=50, ts=now - i * 10)
+    agg, count = store.aggregate(now=now)
+    assert count == 6
+    st = agg["vllm-sr/b/groq-gpt-oss-120b"]
+    assert st.measured and abs(st.obs_ttft_s - 0.25) < 1e-3 and abs(st.obs_tps - 100.0) < 1e-2
+    p, src, _ = outcomes.blend_p_accept(0.6, st)
+    assert p == 0.6 and src == "prior"
+
+    # Execution failures DO penalize p_accept downward
+    for i in range(8):
+        store.record_execution(endpoint="vllm-sr/b/or-nemotron-ultra", ok=False, status=502, ts=now - i * 10)
+    agg, _ = store.aggregate(now=now)
+    p_bad, src_bad, _ = outcomes.blend_p_accept(0.9, agg["vllm-sr/b/or-nemotron-ultra"])
+    assert p_bad < 0.5 and src_bad == "execution_penalized"
+
+    # Placeholder / ambient verifiers are rejected
+    for bad in ("", "ambient", "http_200", "200_ok", "turn_end", "placeholder", "llm_judge"):
+        with pytest.raises(ValueError):
+            store.record_verified(endpoint="local/qwen", verified_success=True, verification_source=bad)
+
+    # Real verified outcomes pull p_accept toward verified_rate and age out with 1-day half-life
+    for i in range(10):
+        store.record_verified(endpoint="local/qwen", verified_success=False, verification_source="pytest", ts=now - 86400.0 * 3)
+    for i in range(10):
+        store.record_verified(endpoint="local/qwen", verified_success=True, verification_source="pytest", ts=now - i * 5)
+    agg, _ = store.aggregate(now=now)
+    p_rec, src_rec, eff = outcomes.blend_p_accept(0.5, agg["local/qwen"])
+    assert src_rec == "verified" and eff > 10.0 and p_rec > 0.75
+    assert (tmp_path / "outcomes.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+def test_server_closed_loop_execution_and_verified_rerank(world):
+    world.cfg.outcomes_jsonl = world.tmp / "outcomes.jsonl"
+    world.app = srv.App(world.cfg)
+    world.local.default["text"] = "short deterministic reply for tps check"
+
+    # Before any calls: local/qwen is unmeasured
+    reg0, _ = world.app.snapshot()
+    assert reg0.get("local/qwen").measured is False
+
+    # 1. Dispatch a T2 call to local -> records execution ttft/tps automatically and flips measured=True
+    st, body, hdr = chat(world, "vllm-sr/local", "private notes", **{"X-Privacy-Tier": "T2"})
+    assert st == 200 and hdr["X-Functional-SR-Endpoint"] == "local/qwen"
+    raw_log = world.cfg.outcomes_jsonl.read_text()
+    assert "private notes" not in raw_log and "short deterministic reply" not in raw_log  # strictly content-free
+
+    reg1, _ = world.app.snapshot()
+    assert reg1.get("local/qwen").measured is True and reg1.get("local/qwen").p_accept_source == "prior"
+
+    # 2. Reject ambient/placeholder verified receipt via POST /v1/outcomes
+    st, err_body, _ = call(world, "/v1/outcomes", {"endpoint": "local/qwen", "verified_success": True, "verification_source": "http_200"})
+    assert st == 400 and err_body["error"]["code"] == "invalid_outcome"
+
+    # 3. Post real verified failures on groq-gpt-oss-120b and verified successes on groq-gpt-oss-20b -> O14 reranks
+    batch = [
+        *[{"endpoint": "vllm-sr/b/groq-gpt-oss-120b", "verified_success": False, "verification_source": "pytest", "ttft_s": 0.3, "tps": 80.0} for _ in range(12)],
+        *[{"endpoint": "vllm-sr/b/groq-gpt-oss-20b", "verified_success": True, "verification_source": "pytest", "ttft_s": 0.35, "tps": 90.0} for _ in range(12)],
+    ]
+    st, res, _ = call(world, "/v1/outcomes", {"outcomes": batch})
+    assert st == 200 and res["ok"] and res["recorded"] == 24
+
+    st, lanes, _ = call(world, "/v1/lanes", {"lanes": 4, "models": 4, "tier": "T0", "pinned": True})
+    assert st == 200
+    by_ep = {l["endpoint"]: (i, l) for i, l in enumerate(lanes["lanes"])}
+    # Fast measured loopback local/qwen wins overall; between the two Groq hosts, verified 20b now beats failed 120b
+    assert lanes["lanes"][0]["endpoint"] == "local/qwen" and lanes["lanes"][0]["measured"] is True
+    assert "vllm-sr/b/groq-gpt-oss-20b" in by_ep
+    idx_20, lane_20 = by_ep["vllm-sr/b/groq-gpt-oss-20b"]
+    assert lane_20["measured"] is True and lane_20["p_accept_source"] == "verified" and lane_20["effective_n"] >= 10.0
+    if "vllm-sr/b/groq-gpt-oss-120b" in by_ep:
+        assert idx_20 < by_ep["vllm-sr/b/groq-gpt-oss-120b"][0]
+    reg2, live2 = world.app.snapshot()
+    s20 = tk.score(reg2.get("vllm-sr/b/groq-gpt-oss-20b"), live2, world.cfg)
+    s120 = tk.score(reg2.get("vllm-sr/b/groq-gpt-oss-120b"), live2, world.cfg)
+    assert s20.score < s120.score and reg2.get("vllm-sr/b/groq-gpt-oss-120b").p_accept < 0.35
+
+    # 4. GET /v1/outcomes and GET /health report live stats
+    r_out = world.app.handle("GET", "/v1/outcomes", {}, None)
+    assert r_out.status == 200 and r_out.body["endpoints_verified"] >= 2 and r_out.body["endpoints_measured"] >= 3
+    r_h = world.app.handle("GET", "/health", {}, None)
+    assert r_h.body["outcomes"]["records"] == 25 and r_h.body["outcomes"]["endpoints_verified"] == 2
+
+
+def test_server_stream_records_ttft_and_tps(world, live_server):
+    world.cfg.outcomes_jsonl = world.tmp / "stream-outcomes.jsonl"
+    world.app.outcomes = __import__("functional_sr.outcomes", fromlist=["OutcomeStore"]).OutcomeStore(world.cfg.outcomes_jsonl)
+    world.sr.default["text"] = "streamed hello world tokens"
+    req = urllib.request.Request(live_server + "/v1/chat/completions", method="POST",
+                                 headers={"X-Privacy-Tier": "T0", "Content-Type": "application/json"},
+                                 data=json.dumps({"model": "vllm-sr/turbo", "stream": True,
+                                                  "messages": [{"role": "user", "content": "secret-free stream"}]}).encode())
+    with urllib.request.urlopen(req, timeout=10) as r:
+        _ = r.read()
+        assert r.status == 200
+    st, _, raw = http(live_server, "GET", "/v1/outcomes")
+    assert st == 200
+    data = json.loads(raw)
+    assert data["records"] >= 1 and data["endpoints"]["vllm-sr/turbo"]["measured"] is True
+    assert "secret-free stream" not in world.cfg.outcomes_jsonl.read_text()
+
+
+def test_local_model_auto_discovery(world):
+    world.cfg.discover_local = True
+    world.cfg.local_models = ("fallback-model",)
+    reg = Registry(world.cfg)
+    # Mock GET /models returns [{"id": "m"}]
+    assert reg.get("local/m") is not None and reg.get("local/fallback-model") is None
