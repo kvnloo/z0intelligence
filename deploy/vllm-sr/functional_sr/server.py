@@ -366,6 +366,12 @@ class App:
     # -- dispatch table --------------------------------------------------------------------------------------------
     def handle(self, method: str, path: str, headers: dict, body: dict | None) -> Response:
         path = path.split("?", 1)[0].rstrip("/") or "/"
+        # Explicit /t0/v1/* mount lets standard OpenAI clients (which cannot set custom X-Privacy-Tier headers)
+        # declare T0 public intent while keeping full fail-closed T2 PII / T4 secret content scanning intact.
+        if path.startswith("/t0/"):
+            path = path[3:] or "/"
+            if _h(headers, "X-Privacy-Tier") is None:
+                headers = {**headers, "X-Privacy-Tier": "T0"}
         if method == "GET":
             return {"/health": self.health, "/v1/health": self.health, "/v1/models": self.models,
                     "/v1/outcomes": self.get_outcomes, "/v1/quota": self.quota_snapshot,

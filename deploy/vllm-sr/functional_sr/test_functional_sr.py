@@ -1595,3 +1595,16 @@ def test_groq_saturation_cascade_tpm_bypass_failover_and_quota_headers(world):
     assert st4 == 200 and h4["X-Functional-SR-Endpoint"] == "vllm-sr/b/nim-nemotron-3-ultra"
     assert (world.tmp / "saturation.json").exists()
     assert (world.tmp / "saturation.json").stat().st_mode & 0o777 == 0o600
+
+    # 7. /t0/v1/chat/completions allows headerless OpenAI clients (e.g. Hermes config.yaml) on public prompts
+    # while STILL failing closed on T2 PII and T4 secrets!
+    r_pub = world.app.handle("POST", "/t0/v1/chat/completions", {}, {
+        "model": "vllm-sr/free-saturate",
+        "messages": [{"role": "user", "content": "public fizzbuzz"}],
+    })
+    assert r_pub.status == 200 and r_pub.headers["X-Functional-SR-Tier"] == "T0"
+    r_pii = world.app.handle("POST", "/t0/v1/chat/completions", {}, {
+        "model": "vllm-sr/free-saturate",
+        "messages": [{"role": "user", "content": "email bob@example.com about /Users/kvn/secret"}],
+    })
+    assert r_pii.status == 403 and r_pii.body["error"]["code"] == "tier_exceeds_lane"
