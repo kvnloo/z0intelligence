@@ -22,7 +22,7 @@ Backends are constructed through the bench roster
 (``z0int.backends.bench.roster.create_backend_for_candidate``), so the ids are
 the same as ``z0int backends bench`` (e.g. ``laya_421m``, ``llama_http:<arm>``).
 
-    python scripts/local_cognition_backend_eval.py --backend laya_421m,julia_1 \
+    python scripts/local_cognition_backend_eval.py --backend laya_421m,decider_2b \
         --out results/local-cognition/<ts>
 """
 

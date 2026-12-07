@@ -6,10 +6,10 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 INNER=0; if [ "${1:-}" = "--inner" ]; then INNER=1; shift; fi
 OUT="${1:?out dir}"
-CANDS="${2:-laya_421m,julia_1,nanojev,openjev_06b,llama_http:functiongemma_270m_q8,llama_http:qwen3_06b_q8,llama_http:qwen3_17b_q4,llama_http:hammer21_15b_q4}"
+CANDS="${2:-laya_421m,nanojev,openjev_06b,llama_http:functiongemma_270m_q8,llama_http:qwen3_06b_q8,llama_http:qwen3_17b_q4,llama_http:hammer21_15b_q4}"
 THREADS="${Z0INT_BENCH_THREADS:-4}"
 export OMP_NUM_THREADS=$THREADS MKL_NUM_THREADS=$THREADS
-export Z0INT_LAYA_DEVICE=cpu Z0INT_DECIDER_DEVICE=cpu Z0INT_NANOJEV_DEVICE=cpu Z0INT_OPENJEV_DEVICE=cpu Z0INT_JULIA_DEVICE=cpu
+export Z0INT_LAYA_DEVICE=cpu Z0INT_DECIDER_DEVICE=cpu Z0INT_NANOJEV_DEVICE=cpu Z0INT_OPENJEV_DEVICE=cpu
 mkdir -p "$OUT"
 if [ "$INNER" = 0 ] && [[ "$CANDS" == *llama_http:* ]]; then
   exec "$REPO/scripts/with-gguf-router.sh" "$OUT/router.log" "$0" --inner "$OUT" "$CANDS"

@@ -94,20 +94,6 @@ def _llama_arm_meta(candidate_id: str) -> dict[str, Any]:
 
 
 def probe_candidate(candidate_id: str) -> CandidateStatus:
-    if candidate_id == "julia_1":
-        from ..julia import JuliaBackend
-
-        meta = _meta(candidate_id)
-        return _probe_health(
-            candidate_id,
-            lambda: JuliaBackend.for_manifest_id(candidate_id),
-            backend_impl="julia",
-            commercial_use=True,
-            platforms=tuple(meta.get("platforms") or ("cpu", "cuda")),
-            license=meta.get("license") or "apache-2.0",
-            optional=True,
-            family=meta.get("family"),
-        )
     if candidate_id == "llama_http" or candidate_id.startswith(LLAMA_HTTP_ARM_PREFIX):
         from ..llama_http import LlamaHttpBackend
 
@@ -389,10 +375,6 @@ def create_backend_for_candidate(candidate_id: str) -> DecisionBackend:
         from ..openjev_direct import OpenJevDirectBackend
 
         return OpenJevDirectBackend.for_manifest_id(candidate_id)
-    if candidate_id == "julia_1":
-        from ..julia import JuliaBackend
-
-        return JuliaBackend.for_manifest_id(candidate_id)
     if candidate_id == "llama_http":
         from ..llama_http import LlamaHttpBackend
 

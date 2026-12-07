@@ -23,7 +23,6 @@ ROSTER_CANDIDATES = (
     "openjev_06b",
     "openjev_4b",
     "local_mb",
-    "julia_1",
     "llama_http",
 )
 

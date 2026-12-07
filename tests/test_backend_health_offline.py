@@ -3,18 +3,15 @@ import pytest
 from unittest.mock import patch
 
 from z0int.backends.decider import DeciderBackend
-from z0int.backends.julia import JuliaBackend
 from z0int.backends.laya import LayaBackend
 
 
 @pytest.mark.parametrize('backend,module,seam', [
     (LayaBackend, 'laya', '_laya_import_error'),
     (DeciderBackend, 'decider', '_runtime_import_error'),
-    (JuliaBackend, 'julia', None),
 ])
 def test_uncached_health_cannot_download(backend, module, seam, tmp_path, monkeypatch):
     monkeypatch.setenv('Z0INT_HOME', str(tmp_path))
-    monkeypatch.delenv('Z0INT_JULIA_MODEL_DIR', raising=False)
     calls = []
 
     def offline_snapshot(**kwargs):
