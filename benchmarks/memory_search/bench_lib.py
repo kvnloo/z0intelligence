@@ -29,8 +29,42 @@ PROJECT = 'z0'
 
 
 def load_fixtures() -> dict[str, Any]:
-    return {name: json.loads((FIXTURES / f'{name}.json').read_text(encoding='utf-8'))
-            for name in ('corpus', 'queries', 'event_payloads', 'av_messages')}
+    corpus = json.loads((FIXTURES / 'corpus.json').read_text(encoding='utf-8'))
+    queries = json.loads((FIXTURES / 'queries.json').read_text(encoding='utf-8'))
+    ep_path = FIXTURES / 'event_payloads.json'
+    av_path = FIXTURES / 'av_messages.json'
+    if ep_path.exists() and av_path.exists():
+        return {
+            'corpus': corpus,
+            'queries': queries,
+            'event_payloads': json.loads(ep_path.read_text(encoding='utf-8')),
+            'av_messages': json.loads(av_path.read_text(encoding='utf-8')),
+        }
+    import random
+
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import generate_fixtures as gf  # noqa: E402
+
+    rng = random.Random(gf.SEED)
+    gf.build_corpus(rng)
+    gf.build_queries(rng)
+    event_payloads = (
+        json.loads(ep_path.read_text(encoding='utf-8'))
+        if ep_path.exists()
+        else gf.build_event_payloads(rng, corpus)
+    )
+    av_messages = (
+        json.loads(av_path.read_text(encoding='utf-8'))
+        if av_path.exists()
+        else gf.build_av_messages(rng, corpus)
+    )
+    return {
+        'corpus': corpus,
+        'queries': queries,
+        'event_payloads': event_payloads,
+        'av_messages': av_messages,
+    }
 
 
 def build_env(root: Path, fixtures: dict[str, Any] | None = None) -> dict[str, Path]:

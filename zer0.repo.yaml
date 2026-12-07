@@ -66,7 +66,7 @@ architecture:
     name: Typed decision backends
     kind: decision
     summary: Hosts provider-neutral finite-choice backends and functions including Jev, Laya, OpenJev/direct logits,
-      Decider, legacy NanoJev, Julia-1 and image-decision experiments; registration alone does not confer routing
+      Decider, legacy NanoJev and image-decision experiments; registration alone does not confer routing
       eligibility.
     paths:
     - src/z0int/backends/

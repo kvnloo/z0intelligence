@@ -11,3 +11,18 @@ cache/
 data/private/
 omp-extensions/**/*.log
 .empryo
+# Raw benchmark/eval outputs belong in ~/.local/state/z0evals/ (or ~/.z0int/), never git.
+# Keep only CI-verified Phase 1 evidence (results/raw/, results/phase1-summary.json)
+# and the 2 tiny event-materialization test fixtures under results/decision-backends/20260930-mbp-dcv1/.
+/results/*
+!/results/phase1-summary.json
+!/results/raw/
+!/results/decision-backends/
+/results/decision-backends/*
+!/results/decision-backends/20260930-mbp-dcv1/
+/results/decision-backends/20260930-mbp-dcv1/*
+!/results/decision-backends/20260930-mbp-dcv1/raw.jsonl
+!/results/decision-backends/20260930-mbp-dcv1/tokenomics-events.jsonl
+/benchmarks/memory_search/results/
+/benchmarks/memory_search/fixtures/event_payloads.json
+/benchmarks/memory_search/fixtures/av_messages.json

@@ -331,8 +331,6 @@ def run_bench(
             "openjev_4b": "openjev_4b",
             "laya": "laya_421m",
             "decider": "decider_2b",
-            "julia": "julia_1",
-            "julia-1": "julia_1",
             "slm": "llama_http",
         }
         requested = [x.strip() for x in str(backend_filter).split(",") if x.strip()]
