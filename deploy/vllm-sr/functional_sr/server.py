@@ -129,7 +129,7 @@ class App:
     def quota_snapshot(self) -> Response:
         reg, _ = self.snapshot()
         now_ts = time.time()
-        limit_rows = _limit_rows(_json(self.cfg.limits_json))
+        limit_rows = _limit_rows(_json(self.cfg.limits_json), offers_json=self.cfg.offers_json, now=now_ts)
         sat_snap = self.saturation.snapshot_for_quota(list(reg.endpoints.values()), limit_rows, now=now_ts)
         payload = quota.build_quota_snapshot(
             reg,
@@ -143,8 +143,9 @@ class App:
 
     def saturation_snapshot(self) -> Response:
         reg, _ = self.snapshot()
-        limit_rows = _limit_rows(_json(self.cfg.limits_json))
-        return Response(200, self.saturation.summary(list(reg.endpoints.values()), limit_rows, now=time.time()))
+        now_ts = time.time()
+        limit_rows = _limit_rows(_json(self.cfg.limits_json), offers_json=self.cfg.offers_json, now=now_ts)
+        return Response(200, self.saturation.summary(list(reg.endpoints.values()), limit_rows, now=now_ts))
 
     # -- POST ------------------------------------------------------------------------------------------------------
     def _tier_args(self, body: dict, headers: dict):

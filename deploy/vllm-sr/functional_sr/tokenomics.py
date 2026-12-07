@@ -286,7 +286,7 @@ def select_candidates(
         route_name = route.arg or ("free" if route.kind == "free-private" else route.kind)
         fallback_id = "vllm-sr/free" if route_name in ("groq", "free-saturate", "free-code") else f"vllm-sr/{route_name}"
         fallback = reg.get(fallback_id) or _sr_endpoint(reg, fallback_id, route_name)
-        limit_rows = _limit_rows(_json(cfg.limits_json))
+        limit_rows = _limit_rows(_json(cfg.limits_json), offers_json=cfg.offers_json, now=now)
         ordered_pool = saturation.order_free_cascade(
             list(reg.endpoints.values()),
             route_name=route_name,
