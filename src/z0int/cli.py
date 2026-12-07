@@ -646,6 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("loop", "Verified learning loop: export tables, merge hosts, scheduled tick (→ z0int.loop_export)"),
         ("memory", "z0 memory surface: doctor, bench, eval, rules (→ z0int.memory.cli)"),
         ("policy", "Evidence-bound decision policy: ingest, compile, show, explain, changelog"),
+        ("synergy", "SynergyBayes local probabilistic skill & North-Star model (→ z0int.synergy.cli)"),
     ):
         sp = sub.add_parser(name, help=help_txt)
         sp.add_argument(
@@ -1186,7 +1187,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(_util_run(rest))
 
     if args.cmd in ("routine", "cascade", "aodl", "repair", "abab", "claude-code", "hermes", "outcomes", "loop",
-                    "memory", "policy"):
+                    "memory", "policy", "synergy"):
         rest = list(getattr(args, "module_argv", None) or [])
         # argparse REMAINDER keeps a leading "--" when users write: z0int routine -- compile ...
         if rest and rest[0] == "--":
@@ -1214,6 +1215,8 @@ def main(argv: list[str] | None = None) -> int:
             from .memory.cli import main as _mod_main
         elif args.cmd == "policy":
             from .policy.cli import main as _mod_main
+        elif args.cmd == "synergy":
+            from .synergy.cli import main as _mod_main
         else:
             from .abab import _main as _mod_main
         return int(_mod_main(rest))
