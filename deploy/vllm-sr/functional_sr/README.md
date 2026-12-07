@@ -55,6 +55,7 @@ POST /v1/topology/run        AODL / HOTL 0.2 / native topology -> executed resul
 POST /v1/topology/compile    same input -> vllm-sr v0.5 fusion/workflows YAML + what stays on the Studio
 POST /v1/chat/completions    OpenAI-compatible; model = vllm-sr/{local,private,free-private,turbo,free,auto,m/<model>,b/<backend>} or an endpoint id
 POST /v1/classify            what tier would this request get (no call is made)
+GET  /v1/quota               T3 Code / Elements HTTP quota source (`version: 1`) for `sr:free` providers + per-model partitions
 ```
 
 ```bash
