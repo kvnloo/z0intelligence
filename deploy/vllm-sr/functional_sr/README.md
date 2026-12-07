@@ -34,10 +34,16 @@ Codes: `tier_exceeds_lane`, `secret_refused`, `paid_spill_blocked`, `paid_via_sr
 ## Tokenomics (`tokenomics.py`)
 
 `score = (ttft_s + expected_out_tokens / max(tps, 1)) * (1 + lam * burn_pace) / max(p_accept, 0.05)`, lower is better, `lam = 1` (O14).
-`burn_pace` for a paid seat is `pace_ratio` from `~/.local/state/routing/live.json` (missing/stale/malformed => 1.5, "assume ahead of pace");
-`hard-throttle` or weekly usage at/over the guard (`claude_seats.balance.weekly_guard_for_fable`, default 95) removes the seat.
-For free backends it falls with rpm headroom (`limits.json` minus `free-pace.json` blocks). `ttft_s` comes from `pool.json` / Boat `best.json`;
-`tps` is unmeasured today, so `measured: false` is reported and ranking uses per-kind defaults.
+`burn_pace` for a paid seat reads `~/.local/state/routing/live.json` (`pace_ratio` or `observed_ewma_pct_per_h / effective_sustainable_pct_per_h`, `backoff_s`, `codex_tier`, `allowed_models`, `reset_credit_mode`, and unified bands `under-burn`/`on-pace`/`caution`/`throttle`/`conserve`/`hard-stop`; missing/stale/malformed => 1.5, "assume ahead of pace").
+Soft pressure bands (`caution`, `throttle`, `conserve`, legacy `hard-throttle`) smoothly scale `burn_pace` with `pace_ratio` and `backoff_s` instead of binary lockout; only true exhaustion (`hard-stop`, `weekly_used_pct >= 100`, `codex_tier == exhausted`, `max_workflow_agents == 0`, or weekly usage at/over the guard `claude_seats.balance.weekly_guard_for_fable`, default 95) removes a seat — and lanes with `reset_credit_mode` in `fable-reset-continue`/`full-reset-continue`/`credit-drain` bypass exhaustion lockouts/penalties.
+For free backends pressure falls with rpm headroom (`limits.json` minus `free-pace.json` blocks). `ttft_s`/`tps` combine `pool.json` / Boat `best.json` with live execution & verified outcomes (`outcomes.py`).
+
+## Auto-suppressed thinking (`upstream.py`)
+
+On mechanical/structured/local routes (`vllm-sr/free-classify`, `vllm-sr/free-extract`, `vllm-sr/free-format`, `vllm-sr/local`, or any `local/*` endpoint) and any request specifying `response_format` (non-`text`), `grammar`, or `max_tokens <= 256`, `functional_sr` automatically injects backend-safe thinking suppression unless the caller explicitly passed `chat_template_kwargs.enable_thinking`, `reasoning_effort`, `reasoning`, or `thinking`:
+- `chat_template_kwargs: {"enable_thinking": false}` for local `llama-server`, Qwen3/3.5, GLM, Nemotron, DeepSeek, Kimi, and `vllm-sr` cascades.
+- `reasoning_effort: "low"` for `gpt-oss` / OpenAI-reasoning backends (never sends `chat_template_kwargs` to strict endpoints).
+`grammar`, `logprobs`, `top_logprobs`, and `chat_template_kwargs` are passed cleanly through to `:11530`.
 
 ## Endpoints
 
@@ -73,7 +79,7 @@ A `/v1/lanes` lane is replayable as-is: send `request_model` to `base_url` with 
 {"id": "demo", "tier": "T0", "prompt": "Name the capital of France.",
  "root": {"op": "reducer",
           "inputs": {"op": "race", "branches": [{"select": {"endpoint": "vllm-sr/b/groq-gpt-oss-120b"}}, {"select": {"endpoint": "vllm-sr/b/groq-gpt-oss-20b"}}]},
-          "reducer": {"select": {"endpoint": "local/qwen3-8b-q4km"}}}}
+          "reducer": {"select": {"endpoint": "local/qwen3-1.7b-local"}}}}
 ```
 Selectors: `endpoint`/`endpoints`, `models` (list of keys, or K), `lanes`, `family`, `pinned`, `tier` (a node may raise the tier, never lower it); a node with no selector gets the best permitted
 endpoint for the tier. Accepted inputs: native (`root`), HOTL/AODL 0.2 (`intentGraph` + `policies.kinds`/`fanIn`), hermes-aodl (`pattern` + `lanes`).
@@ -93,9 +99,8 @@ python3 -m functional_sr serve                       # or: health | lanes 6 --mo
 python3 -m pytest functional_sr                      # synthetic fixtures + loopback mocks only: no network, no host state
 ```
 
-Config (env): `FUNCTIONAL_SR_{HOST,PORT,SR_URL,SR_SHADOW_URL,BOAT_URL,LOCAL_URL,LOCAL_MODELS,LIVE_JSON,ROUTING_JSON,LAMBDA,TIMEOUT}`; `VLLM_SR_URL`/`ROUTER_BASE` are honored like the rest of this dir.
-The Studio llama-server is not running at the time of writing: set `FUNCTIONAL_SR_LOCAL_URL`/`FUNCTIONAL_SR_LOCAL_MODELS` to wherever it lands (default `http://127.0.0.1:11530/v1`, model `qwen3-8b-q4km`),
-until then T2/T3 requests fail with 502 `upstream_unavailable` rather than going anywhere else.
+Config (env): `FUNCTIONAL_SR_{HOST,PORT,SR_URL,SR_SHADOW_URL,BOAT_URL,LOCAL_URL,LOCAL_MODELS,DISCOVER_LOCAL,LIVE_JSON,ROUTING_JSON,LAMBDA,TIMEOUT}`; `VLLM_SR_URL`/`ROUTER_BASE` are honored like the rest of this dir.
+Studio's local `llama-server` (`com.zer0.local-slm`) runs on `http://127.0.0.1:11530/v1`: by default `Config.from_env()` auto-discovers models from `/v1/models` with fallback `qwen3-1.7b-local`, while setting `FUNCTIONAL_SR_LOCAL_MODELS` explicitly pins the local model list (unless `FUNCTIONAL_SR_DISCOVER_LOCAL=1` is also set). If `:11530` is unreachable, T2/T3 requests fail closed with 502 `upstream_unavailable` rather than spilling.
 Paid seats are dispatched to a bridge you configure (`FUNCTIONAL_SR_SEAT_BRIDGE_URL`, one OpenAI-compatible endpoint that picks the seat from `X-Seat-Lane`, e.g. the Hermes directsdk bridge; `FUNCTIONAL_SR_CHATGPT_URL`;
 or a JSON list in `FUNCTIONAL_SR_SEATS`). Unconfigured seats show `configured: false` and answer 503.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -14,6 +15,28 @@ from .registry import Endpoint
 
 # Our own control fields never reach a provider.
 CONTROL_KEYS = ("tier", "privacy_tier", "sanitized", "allow_paid", "lanes", "functional_sr", "turbo")
+
+# Mechanical / structured / local routes where reasoning/thinking tokens burn 80-89% of budget for zero gain.
+NO_THINK_ROUTES = frozenset({
+    "vllm-sr/free-classify",
+    "vllm-sr/free-extract",
+    "vllm-sr/free-format",
+    "vllm-sr/local",
+})
+NO_THINK_MAX_TOKENS = 256
+
+# Backends that accept `chat_template_kwargs={"enable_thinking": False}` (Qwen3/3.5, GLM, Nemotron, DeepSeek, Kimi, llama.cpp).
+_CHAT_TEMPLATE_THINK_RE = re.compile(
+    r"(?i)(?:qwen-?3|qwq|glm|nemotron|deepseek|kimi|moonshot|step-?5|minimax|ernie|r1\b|reasoning)"
+)
+# OpenAI-reasoning / gpt-oss backends that use `reasoning_effort="low"` (and reject `chat_template_kwargs`).
+_REASONING_EFFORT_RE = re.compile(
+    r"(?i)(?:gpt-oss|\bo[134](?:-mini|-pro|-preview)?\b|gpt-5|gpt-6|codex)"
+)
+# Strict OpenAI/Anthropic/Cohere/Mistral endpoints that must never receive `chat_template_kwargs`.
+_STRICT_NO_CTK_RE = re.compile(
+    r"(?i)(?:claude|anthropic|cohere|command-a|north-mini|mistral|openai|gpt-)"
+)
 
 
 class Cancel:
@@ -96,10 +119,67 @@ class Reply:
         return self.status in (0, 408, 413, 429, 500, 502, 503, 504, 529)
 
 
+def _caller_set_thinking(body: dict) -> bool:
+    """True when the caller explicitly specified a thinking / reasoning knob."""
+    ctk = body.get("chat_template_kwargs")
+    if isinstance(ctk, dict) and "enable_thinking" in ctk:
+        return True
+    if body.get("reasoning_effort") is not None:
+        return True
+    if body.get("reasoning") is not None:
+        return True
+    if body.get("thinking") is not None:
+        return True
+    return False
+
+
+def should_suppress_thinking(ep: Endpoint, body: dict, requested_model: str | None = None) -> bool:
+    """True on mechanical/structured/local routes or constrained payloads unless caller explicitly opted in."""
+    if _caller_set_thinking(body):
+        return False
+    req = (requested_model if requested_model is not None else body.get("model") or "").strip().lower()
+    if req in NO_THINK_ROUTES or ep.kind == "local":
+        return True
+    rf = body.get("response_format")
+    if rf is not None:
+        if not (isinstance(rf, dict) and str(rf.get("type") or "").strip().lower() == "text" and len(rf) == 1):
+            return True
+    grammar = body.get("grammar")
+    if isinstance(grammar, str) and grammar.strip():
+        return True
+    for tok_key in ("max_tokens", "max_completion_tokens"):
+        val = body.get(tok_key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and 0 < val <= NO_THINK_MAX_TOKENS:
+            return True
+    return False
+
+
+def apply_thinking_suppression(ep: Endpoint, out: dict, requested_model: str | None = None) -> dict:
+    """Inject backend-safe thinking suppression into `out` without sending unsupported params to strict endpoints."""
+    if not should_suppress_thinking(ep, out, requested_model=requested_model):
+        return out
+    ident = f"{ep.id} {ep.model} {ep.family}"
+    if ep.kind == "local":
+        ctk = dict(out["chat_template_kwargs"]) if isinstance(out.get("chat_template_kwargs"), dict) else {}
+        ctk["enable_thinking"] = False
+        out["chat_template_kwargs"] = ctk
+        return out
+    if _REASONING_EFFORT_RE.search(ident):
+        out["reasoning_effort"] = "low"
+        return out
+    if ep.kind in ("sr_free", "boat") and not _STRICT_NO_CTK_RE.search(ident):
+        if ep.cascade or _CHAT_TEMPLATE_THINK_RE.search(ident):
+            ctk = dict(out["chat_template_kwargs"]) if isinstance(out.get("chat_template_kwargs"), dict) else {}
+            ctk["enable_thinking"] = False
+            out["chat_template_kwargs"] = ctk
+    return out
+
+
 def upstream_body(ep: Endpoint, body: dict) -> dict:
+    requested_model = body.get("model") if isinstance(body.get("model"), str) else ""
     out = {k: v for k, v in body.items() if k not in CONTROL_KEYS}
     out["model"] = ep.model
-    return out
+    return apply_thinking_suppression(ep, out, requested_model=requested_model)
 
 
 def _headers(ep: Endpoint, extra: dict | None = None) -> dict:

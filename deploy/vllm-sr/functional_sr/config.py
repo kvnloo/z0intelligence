@@ -13,6 +13,7 @@ DEFAULT_SR = "http://100.78.215.21:30899/v1"      # mbp live
 DEFAULT_SR_SHADOW = "http://100.78.215.21:30898/v1"
 DEFAULT_BOAT = "http://127.0.0.1:8109/v1"          # Boat shim (srfree)
 DEFAULT_LOCAL = "http://127.0.0.1:11530/v1"        # Studio llama-server (never leaves the host)
+DEFAULT_LOCAL_MODEL = "qwen3-1.7b-local"
 
 _ROUTING_CANDIDATES = (
     Path.home() / "workspace/repos/home/policy/routing.json",
@@ -55,7 +56,7 @@ class Config:
     sr_shadow_url: str = DEFAULT_SR_SHADOW
     boat_url: str = DEFAULT_BOAT
     local_url: str = DEFAULT_LOCAL
-    local_models: tuple = ("qwen3.5-4b-q4km",)
+    local_models: tuple = (DEFAULT_LOCAL_MODEL,)
     discover_local: bool = False
     live_json: Path = field(default_factory=lambda: Path.home() / ".local/state/routing/live.json")
     routing_json: Path | None = None
@@ -84,9 +85,15 @@ class Config:
         c.sr_shadow_url = _norm(env.get("FUNCTIONAL_SR_SR_SHADOW_URL", c.sr_shadow_url))
         c.boat_url = _norm(env.get("FUNCTIONAL_SR_BOAT_URL", c.boat_url))
         c.local_url = _norm(env.get("FUNCTIONAL_SR_LOCAL_URL", c.local_url))
-        if env.get("FUNCTIONAL_SR_LOCAL_MODELS"):
-            c.local_models = tuple(m for m in env["FUNCTIONAL_SR_LOCAL_MODELS"].split(",") if m)
-        c.discover_local = env.get("FUNCTIONAL_SR_DISCOVER_LOCAL", "1").strip().lower() not in ("0", "false", "no", "off")
+        explicit_local = env.get("FUNCTIONAL_SR_LOCAL_MODELS", "").strip()
+        if explicit_local:
+            c.local_models = tuple(m.strip() for m in explicit_local.split(",") if m.strip())
+        discover_env = env.get("FUNCTIONAL_SR_DISCOVER_LOCAL")
+        if discover_env is not None and discover_env.strip() != "":
+            c.discover_local = discover_env.strip().lower() not in ("0", "false", "no", "off")
+        else:
+            # Prefer live /v1/models discovery on :11530 unless FUNCTIONAL_SR_LOCAL_MODELS was explicitly pinned.
+            c.discover_local = not bool(explicit_local)
         out_env = env.get("FUNCTIONAL_SR_OUTCOMES_JSONL")
         if out_env is None:
             c.outcomes_jsonl = Path.home() / ".local/state/functional-sr/outcomes.jsonl"
