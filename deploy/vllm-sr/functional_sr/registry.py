@@ -122,6 +122,23 @@ def _limit_rows(limits: dict) -> dict:
     return rows | (limits.get("accounts") or {})
 
 
+def _extract_model_ids(payload: dict) -> list[str]:
+    """Extract advertised model IDs from OpenAI `/v1/models` or llama.cpp `models` payloads."""
+    ids: list[str] = []
+    for m in (payload.get("data") or []):
+        if isinstance(m, dict):
+            mid = str(m.get("id") or "").strip()
+            if mid and mid not in ids:
+                ids.append(mid)
+    if not ids:
+        for m in (payload.get("models") or []):
+            if isinstance(m, dict):
+                mid = str(m.get("model") or m.get("name") or "").strip()
+                if mid and mid not in ids:
+                    ids.append(mid)
+    return ids
+
+
 class Registry:
     def __init__(self, cfg: Config, now: float | None = None):
         self.cfg = cfg
@@ -197,7 +214,8 @@ class Registry:
                                blocked=None if live else "every host blocked"))
         # named cascades of the router (virtual models); fastest/ordering is the router's job
         pace_ts = [e.ttft_s for e in self.endpoints.values() if e.ttft_s is not None and e.pinned]
-        for name in ("free", "turbo", "auto", "free-quality"):
+        for name in ("free", "turbo", "auto", "free-quality", "free-classify", "free-extract", "free-format",
+                     "free-reason", "free-verify", "free-longctx"):
             self._add(Endpoint(id=f"vllm-sr/{name}", kind="sr_free", base_url=cfg.sr_url, model=f"vllm-sr/{name}",
                                provider="sr", family=name, cascade=True, p_accept=0.97,
                                ttft_s=(min(pace_ts) if name == "turbo" else sorted(pace_ts)[len(pace_ts) // 2]) if pace_ts else None))
@@ -215,8 +233,7 @@ class Registry:
             from . import upstream
             probe = upstream.get_json(cfg.local_url + "/models", min(cfg.probe_timeout, 0.5))
             if probe.get("ok") and isinstance(probe.get("data"), dict):
-                discovered = [str(m.get("id")).strip() for m in (probe["data"].get("data") or [])
-                              if isinstance(m, dict) and str(m.get("id") or "").strip()]
+                discovered = _extract_model_ids(probe["data"])
                 if discovered:
                     local_ids = discovered
         for m in local_ids:

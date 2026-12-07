@@ -24,7 +24,43 @@ from .registry import Endpoint, Registry
 
 UNKNOWN_PACE = 1.5      # paid seat with no fresh meter: assume ahead of pace (caution), never "free to burn"
 WEEKLY_GUARD = 95.0     # % weekly used at/above which a paid seat is not offered (routing.json overrides)
-HARD_BANDS = ("hard-throttle",)
+HARD_BANDS = ("hard-stop", "hard-stop-exhausted", "capped", "exhausted")
+UNIFIED_BANDS = ("under-burn", "on-pace", "caution", "throttle", "conserve", "hard-stop")
+_BAND_ALIASES = {
+    "hard-stop-exhausted": "hard-stop",
+    "capped": "hard-stop",
+    "exhausted": "hard-stop",
+    "hard-throttle": "conserve",
+    "offload-first": "conserve",
+    "elevated": "throttle",
+    "over-pace": "throttle",
+}
+_SOFT_BAND_PENALTY = {
+    "under-burn": 0.0,
+    "on-pace": 0.0,
+    "unknown": 0.0,
+    "caution": 0.25,
+    "throttle": 0.6,
+    "conserve": 1.25,
+}
+RESET_CONTINUE_MODES = frozenset({"fable-reset-continue", "full-reset-continue", "credit-drain"})
+EXHAUSTED_TIERS = frozenset({"exhausted", "hard-stop", "hard_stop", "capped", "none"})
+BACKOFF_PACE_SCALE_S = 60.0  # 60s pacing backoff adds +1.0 smooth O14 burn_pace pressure (never binary lockout)
+
+
+def _num(v) -> float | None:
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        f = float(v)
+        if math.isfinite(f):
+            return f
+    return None
+
+
+def normalize_band(band: str | None) -> str:
+    b = str(band or "").strip().lower()
+    if not b:
+        return "unknown"
+    return _BAND_ALIASES.get(b, b)
 
 
 def o14_score(ttft_s: float, expected_out_tokens: float, tps: float, burn_pace: float, p_accept: float, lam: float = 1.0) -> float:
@@ -77,32 +113,87 @@ def load_live(cfg: Config, now: float | None = None) -> Live:
 
 # --- burn pace ----------------------------------------------------------------------------------------------------
 def burn_state(ep: Endpoint, live: Live) -> dict:
-    """{burn_pace, pace_known, eligible, why, quota_headroom_pct, band} for one endpoint."""
+    """{burn_pace, pace_known, eligible, why, quota_headroom_pct, band, ...} for one endpoint."""
     if ep.kind == "paid":
         lane = live.lanes.get(ep.lane or "")
         if not live.present or live.stale or not isinstance(lane, dict):
             return {"burn_pace": UNKNOWN_PACE, "pace_known": False, "eligible": True, "band": "unknown",
-                    "quota_headroom_pct": None,
+                    "canonical_band": "unknown", "quota_headroom_pct": None, "backoff_s": 0.0,
+                    "codex_tier": None, "allowed_models": None, "reset_credit_mode": None,
+                    "observed_ewma_pct_per_h": None, "effective_sustainable_pct_per_h": None,
                     "why": "live.json " + ("missing" if not live.present else "stale" if live.stale else f"has no lane {ep.lane!r}") + ": assuming caution pace"}
-        used = lane.get("weekly_used_pct")
-        pace = lane.get("pace_ratio")
-        pace = UNKNOWN_PACE if not isinstance(pace, (int, float)) else max(0.0, float(pace))
-        band = lane.get("band", "unknown")
-        room = None if not isinstance(used, (int, float)) else round(max(0.0, 100.0 - float(used)), 1)
+        used = _num(lane.get("weekly_used_pct"))
+        raw_pace = _num(lane.get("pace_ratio"))
+        obs_ewma = _num(lane.get("observed_ewma_pct_per_h"))
+        eff_sust = _num(lane.get("effective_sustainable_pct_per_h"))
+        raw_backoff = _num(lane.get("backoff_s"))
+        backoff_s = max(0.0, raw_backoff) if raw_backoff is not None else 0.0
+        band = str(lane.get("band") or "unknown").strip() or "unknown"
+        canonical = normalize_band(band)
+        raw_credit = lane.get("reset_credit_mode") or lane.get("effective_credit_mode")
+        credit_mode = str(raw_credit).strip().lower() if isinstance(raw_credit, str) and raw_credit.strip() else None
+        reset_continue = (credit_mode.replace("_", "-") in RESET_CONTINUE_MODES) if credit_mode else False
+        raw_tier = lane.get("codex_tier")
+        codex_tier = str(raw_tier).strip() if isinstance(raw_tier, str) and raw_tier.strip() else None
+        codex_tier_norm = codex_tier.lower() if codex_tier else None
+        raw_allowed = lane.get("allowed_models")
+        allowed_models = [str(m) for m in raw_allowed if m is not None] if isinstance(raw_allowed, list) else None
+
+        ewma_ratio = max(0.0, obs_ewma / eff_sust) if (obs_ewma is not None and eff_sust is not None and eff_sust > 0.0) else None
+        if raw_pace is not None:
+            base_pace = max(0.0, raw_pace)
+            if reset_continue and ewma_ratio is not None:
+                base_pace = min(base_pace, ewma_ratio)
+            pace_known = True
+        elif ewma_ratio is not None:
+            base_pace = ewma_ratio
+            pace_known = True
+        elif reset_continue:
+            base_pace = 0.0
+            pace_known = True
+        else:
+            base_pace = UNKNOWN_PACE
+            pace_known = False
+
+        if reset_continue:
+            # Verified reset credit / credit-drain active: never apply hard exhaustion or throttle penalties.
+            burn_pace = round(min(base_pace, 1.0), 4)
+        else:
+            band_pen = _SOFT_BAND_PENALTY.get(canonical, 0.0)
+            backoff_pen = backoff_s / BACKOFF_PACE_SCALE_S if backoff_s > 0.0 else 0.0
+            burn_pace = round(max(0.0, base_pace + band_pen + backoff_pen), 4)
+
+        room = None if used is None else round(max(0.0, 100.0 - used), 1)
         why = ""
         ok = True
-        if band in HARD_BANDS or lane.get("max_workflow_agents") == 0:
-            ok, why = False, f"band {band}: lane is throttled to 0 agents"
-        elif isinstance(used, (int, float)) and used >= live.weekly_guard:
-            ok, why = False, f"weekly {used}% >= guard {live.weekly_guard:g}%"
-        return {"burn_pace": pace, "pace_known": isinstance(lane.get("pace_ratio"), (int, float)), "eligible": ok, "band": band,
-                "quota_headroom_pct": room, "why": why}
+        if not reset_continue:
+            if canonical in HARD_BANDS:
+                ok, why = False, f"band {band}: lane is hard-stopped / exhausted"
+            elif used is not None and used >= 100.0:
+                ok, why = False, f"weekly {used:g}% >= 100% (exhausted)"
+            elif codex_tier_norm in EXHAUSTED_TIERS:
+                ok, why = False, f"codex_tier {codex_tier}: lane is exhausted"
+            elif lane.get("max_workflow_agents") == 0:
+                ok, why = False, f"band {band}: lane is throttled to 0 agents"
+            elif isinstance(allowed_models, list) and len(allowed_models) == 0:
+                ok, why = False, f"band {band}: allowed_models is empty"
+            elif used is not None and used >= live.weekly_guard:
+                ok, why = False, f"weekly {used:g}% >= guard {live.weekly_guard:g}%"
+        return {"burn_pace": burn_pace, "pace_known": pace_known, "eligible": ok, "band": band,
+                "canonical_band": canonical, "quota_headroom_pct": room, "why": why, "backoff_s": backoff_s,
+                "codex_tier": codex_tier, "allowed_models": allowed_models, "reset_credit_mode": credit_mode,
+                "observed_ewma_pct_per_h": obs_ewma, "effective_sustainable_pct_per_h": eff_sust}
     # free and local: pressure falls as rpm headroom grows; unknown headroom = no pressure signal
     if ep.blocked or ep.headroom_rpm == 0:
-        return {"burn_pace": 1.0, "pace_known": True, "eligible": False, "band": "blocked", "quota_headroom_pct": 0.0,
+        return {"burn_pace": 1.0, "pace_known": True, "eligible": False, "band": "blocked", "canonical_band": "blocked",
+                "quota_headroom_pct": 0.0, "backoff_s": 0.0, "codex_tier": None, "allowed_models": None,
+                "reset_credit_mode": None, "observed_ewma_pct_per_h": None, "effective_sustainable_pct_per_h": None,
                 "why": ep.blocked or "no rpm headroom"}
     pace = 0.0 if ep.headroom_rpm is None else round(1.0 / (1.0 + ep.headroom_rpm), 4)
-    return {"burn_pace": pace, "pace_known": ep.headroom_rpm is not None, "eligible": True, "band": "free", "quota_headroom_pct": None, "why": ""}
+    return {"burn_pace": pace, "pace_known": ep.headroom_rpm is not None, "eligible": True, "band": "free",
+            "canonical_band": "free", "quota_headroom_pct": None, "backoff_s": 0.0, "codex_tier": None,
+            "allowed_models": None, "reset_credit_mode": None, "observed_ewma_pct_per_h": None,
+            "effective_sustainable_pct_per_h": None, "why": ""}
 
 
 @dataclass
@@ -112,8 +203,17 @@ class Scored:
     burn: dict
 
     def public(self) -> dict:
-        return {"endpoint": self.ep.id, "o14": None if math.isinf(self.score) else round(self.score, 4),
-                "burn_pace": self.burn["burn_pace"], "band": self.burn["band"], "eligible": self.burn["eligible"], "why": self.burn["why"]}
+        out = {"endpoint": self.ep.id, "o14": None if math.isinf(self.score) else round(self.score, 4),
+               "burn_pace": self.burn["burn_pace"], "band": self.burn["band"], "eligible": self.burn["eligible"], "why": self.burn["why"]}
+        if self.burn.get("backoff_s"):
+            out["backoff_s"] = self.burn["backoff_s"]
+        if self.burn.get("reset_credit_mode"):
+            out["reset_credit_mode"] = self.burn["reset_credit_mode"]
+        if self.burn.get("codex_tier"):
+            out["codex_tier"] = self.burn["codex_tier"]
+        if self.burn.get("allowed_models") is not None:
+            out["allowed_models"] = self.burn["allowed_models"]
+        return out
 
 
 def score(ep: Endpoint, live: Live, cfg: Config, out_tokens: float | None = None, lam: float | None = None) -> Scored:
@@ -143,7 +243,10 @@ def pool_for(route: security.Route, reg: Registry, cls: security.Classification)
     if k == "private":
         return reg.of_kind("paid")
     if k in ("free-private", "free", "turbo"):
-        head = reg.get(f"vllm-sr/{'free' if k == 'free-private' else k}")
+        if k == "free" and route.arg:
+            head = reg.get(f"vllm-sr/{route.arg}") or _sr_endpoint(reg, f"vllm-sr/{route.arg}", route.arg)
+        else:
+            head = reg.get(f"vllm-sr/{'free' if k == 'free-private' else k}")
         return ([head] if head else []) + reg.of_kind("boat")
     if k == "auto":
         return list(reg.endpoints.values())
@@ -237,6 +340,10 @@ def plan_lanes(reg: Registry, live: Live, cfg: Config, lanes: int, models: int |
                 "est_ttft_s": e.eff_ttft(), "est_tps": e.eff_tps(), "measured": e.measured,
                 "p_accept": e.p_accept, "p_accept_source": e.p_accept_source, "effective_n": e.effective_n,
                 "o14": round(s.score, 4), "burn_pace": s.burn["burn_pace"], "band": s.burn["band"],
+                "backoff_s": s.burn.get("backoff_s", 0.0),
+                **({"reset_credit_mode": s.burn["reset_credit_mode"]} if s.burn.get("reset_credit_mode") else {}),
+                **({"codex_tier": s.burn["codex_tier"]} if s.burn.get("codex_tier") else {}),
+                **({"allowed_models": s.burn["allowed_models"]} if s.burn.get("allowed_models") is not None else {}),
                 "_headroom_rpm": hr, "rpm_budget": None, "quota_headroom_pct": s.burn["quota_headroom_pct"],
                 "max_concurrency": e.max_concurrency})
     n_on = {}

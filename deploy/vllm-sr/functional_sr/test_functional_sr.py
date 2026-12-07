@@ -31,9 +31,10 @@ FAKE_AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
 class Mock:
     """OpenAI-compatible stub. by_model maps the request's `model` to {text, delay, status}; records calls and aborted connections."""
 
-    def __init__(self, text="ok", delay=0.0, status=200, by_model=None):
+    def __init__(self, text="ok", delay=0.0, status=200, by_model=None, models_payload=None):
         self.default = {"text": text, "delay": delay, "status": status}
         self.by_model = by_model or {}
+        self.models_payload = models_payload if models_payload is not None else {"object": "list", "data": [{"id": "m"}]}
         self.calls, self.aborted, self.active, self.peak = [], 0, 0, 0
         self.lock = threading.Lock()
         mock = self
@@ -45,7 +46,7 @@ class Mock:
                 pass
 
             def do_GET(self):
-                data = json.dumps({"object": "list", "data": [{"id": "m"}]}).encode()
+                data = json.dumps(mock.models_payload).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -1091,3 +1092,253 @@ def test_local_model_auto_discovery(world):
     reg = Registry(world.cfg)
     # Mock GET /models returns [{"id": "m"}]
     assert reg.get("local/m") is not None and reg.get("local/fallback-model") is None
+
+
+# =============================================================== tiered pacer + local SLM + zero-thinking ==========
+def test_tiered_pacer_soft_bands_eligible_and_only_exhausted_hard_blocked(world):
+    assert "hard-throttle" not in tk.HARD_BANDS
+    assert "hard-stop" in tk.HARD_BANDS
+    lanes = {
+        "u": {"weekly_used_pct": 25.0, "pace_ratio": 0.5, "band": "under-burn", "max_workflow_agents": 12},
+        "o": {"weekly_used_pct": 55.0, "pace_ratio": 0.9, "band": "on-pace", "max_workflow_agents": 6},
+        "c": {"weekly_used_pct": 76.0, "pace_ratio": 1.2, "band": "caution", "max_workflow_agents": 4},
+        "t": {"weekly_used_pct": 86.0, "pace_ratio": 1.8, "band": "throttle", "max_workflow_agents": 3},
+        "k": {"weekly_used_pct": 93.0, "pace_ratio": 2.4, "band": "conserve", "max_workflow_agents": 1},
+        "legacy_ht": {"weekly_used_pct": 42.0, "pace_ratio": 2.22, "band": "hard-throttle", "max_workflow_agents": 1},
+        "hs": {"weekly_used_pct": 92.0, "pace_ratio": 3.0, "band": "hard-stop", "max_workflow_agents": 1},
+        "used100": {"weekly_used_pct": 100.0, "pace_ratio": 0.5, "band": "conserve", "max_workflow_agents": 1},
+        "tier_ex": {"weekly_used_pct": 80.0, "pace_ratio": 1.0, "band": "conserve", "codex_tier": "exhausted", "max_workflow_agents": 1},
+        "empty_m": {"weekly_used_pct": 70.0, "pace_ratio": 1.0, "band": "conserve", "allowed_models": [], "max_workflow_agents": 1},
+    }
+    (world.tmp / "tiered.json").write_text(json.dumps(live_doc(**lanes)))
+    live = tk.load_live(Config(live_json=world.tmp / "tiered.json"))
+    for name in ("u", "o", "c", "t", "k", "legacy_ht"):
+        b = tk.burn_state(ep("paid", lane=name), live)
+        assert b["eligible"] is True, (name, b)
+        assert tk.score(ep("paid", lane=name), live, world.cfg).score < float("inf")
+    assert tk.burn_state(ep("paid", lane="legacy_ht"), live)["canonical_band"] == "conserve"
+    for blocked_name in ("hs", "used100", "tier_ex", "empty_m"):
+        b = tk.burn_state(ep("paid", lane=blocked_name), live)
+        assert b["eligible"] is False and b["why"], (blocked_name, b)
+        assert tk.score(ep("paid", lane=blocked_name), live, world.cfg).score == float("inf")
+
+
+def test_tiered_pacer_reset_credit_modes_not_penalized_or_blocked(world):
+    lanes = {
+        "fable_cont": {
+            "weekly_used_pct": 99.0, "pace_ratio": 7.96, "band": "hard-stop", "max_workflow_agents": 0,
+            "backoff_s": 120.0, "reset_credit_mode": "fable-reset-continue",
+        },
+        "full_cont": {
+            "weekly_used_pct": 100.0, "pace_ratio": None, "band": "hard-stop", "max_workflow_agents": 0,
+            "codex_tier": "exhausted", "backoff_s": 180.0, "reset_credit_mode": "full-reset-continue",
+        },
+        "drain": {
+            "weekly_used_pct": 98.0, "pace_ratio": 5.0, "observed_ewma_pct_per_h": 0.6,
+            "effective_sustainable_pct_per_h": 3.0, "band": "conserve", "backoff_s": 90.0,
+            "reset_credit_mode": "credit-drain", "allowed_models": ["claude-sonnet-5-5"],
+        },
+        "normal_conserve": {
+            "weekly_used_pct": 90.0, "pace_ratio": 1.0, "band": "conserve", "backoff_s": 90.0,
+            "reset_credit_mode": "natural",
+        },
+    }
+    (world.tmp / "reset.json").write_text(json.dumps(live_doc(**lanes)))
+    live = tk.load_live(Config(live_json=world.tmp / "reset.json"))
+
+    b_fable = tk.burn_state(ep("paid", lane="fable_cont"), live)
+    assert b_fable["eligible"] is True and b_fable["burn_pace"] <= 1.0 and b_fable["reset_credit_mode"] == "fable-reset-continue"
+
+    b_full = tk.burn_state(ep("paid", lane="full_cont"), live)
+    assert b_full["eligible"] is True and b_full["burn_pace"] == 0.0 and b_full["pace_known"] is True
+
+    b_drain = tk.burn_state(ep("paid", lane="drain"), live)
+    assert b_drain["eligible"] is True and b_drain["burn_pace"] == pytest.approx(0.2)
+    assert b_drain["observed_ewma_pct_per_h"] == 0.6 and b_drain["effective_sustainable_pct_per_h"] == 3.0
+    assert b_drain["allowed_models"] == ["claude-sonnet-5-5"]
+
+    # Reset-backed lanes strictly beat a throttled natural lane with backoff in O14 ranking
+    same = dict(ttft_s=1.0, tps=50.0, p_accept=0.95)
+    ranked = tk.rank([
+        ep("paid", id="paid/normal", lane="normal_conserve", **same),
+        ep("paid", id="paid/drain", lane="drain", **same),
+        ep("paid", id="paid/full", lane="full_cont", **same),
+    ], live, world.cfg)
+    assert [s.ep.id for s in ranked] == ["paid/full", "paid/drain", "paid/normal"]
+    assert all(s.burn["eligible"] for s in ranked)
+
+
+def test_tiered_pacer_smooth_scaling_pace_ratio_soft_bands_backoff_and_ewma(world):
+    lanes = {
+        "b0": {"weekly_used_pct": 60.0, "pace_ratio": 1.0, "band": "on-pace", "backoff_s": 0.0},
+        "b_caution": {"weekly_used_pct": 60.0, "pace_ratio": 1.0, "band": "caution", "backoff_s": 0.0},
+        "b_throttle": {"weekly_used_pct": 60.0, "pace_ratio": 1.0, "band": "throttle", "backoff_s": 0.0},
+        "b_conserve": {"weekly_used_pct": 60.0, "pace_ratio": 1.0, "band": "conserve", "backoff_s": 0.0},
+        "bo_30": {"weekly_used_pct": 60.0, "pace_ratio": 1.0, "band": "throttle", "backoff_s": 30.0},
+        "bo_120": {"weekly_used_pct": 60.0, "pace_ratio": 1.0, "band": "throttle", "backoff_s": 120.0},
+        "ewma_only": {
+            "weekly_used_pct": 50.0, "observed_ewma_pct_per_h": 1.2, "effective_sustainable_pct_per_h": 0.8,
+            "band": "caution", "codex_tier": "mini", "allowed_models": ["gpt-5.4-mini"], "backoff_s": 15.0,
+        },
+    }
+    (world.tmp / "smooth.json").write_text(json.dumps(live_doc(**lanes)))
+    live = tk.load_live(Config(live_json=world.tmp / "smooth.json"))
+    same = dict(ttft_s=1.0, tps=50.0, p_accept=0.9)
+
+    s = lambda ln: tk.score(ep("paid", id=f"paid/{ln}", lane=ln, **same), live, world.cfg)
+    assert s("b0").score < s("b_caution").score < s("b_throttle").score < s("b_conserve").score < float("inf")
+    assert s("b_throttle").score < s("bo_30").score < s("bo_120").score < float("inf")
+
+    ew = s("ewma_only")
+    assert ew.burn["eligible"] and ew.burn["pace_known"]
+    # base_pace = 1.2/0.8 = 1.5, caution = +0.25, backoff 15/60 = +0.25 -> 2.0
+    assert ew.burn["burn_pace"] == pytest.approx(2.0)
+    pub = ew.public()
+    assert pub["backoff_s"] == 15.0 and pub["codex_tier"] == "mini" and pub["allowed_models"] == ["gpt-5.4-mini"]
+
+
+def test_local_slm_default_discovery_fallback_and_env_override(world, capsys):
+    from functional_sr import cli
+    assert Config().local_models == ("qwen3-1.7b-local",)
+    env_default = Config.from_env({})
+    assert env_default.local_models == ("qwen3-1.7b-local",) and env_default.discover_local is True
+
+    # Live /v1/models advertising qwen3-1.7b-local
+    slm = Mock("local-ok", models_payload={
+        "object": "list",
+        "data": [{"id": "qwen3-1.7b-local", "owned_by": "llamacpp"}],
+    })
+    try:
+        cfg_disc = Config.from_env({"FUNCTIONAL_SR_LOCAL_URL": slm.url})
+        cfg_disc.pool_json = world.tmp / "pool.json"
+        cfg_disc.limits_json = world.tmp / "limits.json"
+        cfg_disc.boat_best = world.tmp / "best.json"
+        cfg_disc.live_json = world.tmp / "live.json"
+        cfg_disc.pace_json = world.tmp / "pace.json"
+        cfg_disc.outcomes_jsonl = None
+        reg = Registry(cfg_disc)
+        assert reg.get("local/qwen3-1.7b-local") is not None
+
+        h = srv.App(cfg_disc).handle("GET", "/health", {}, None).body
+        assert h["upstreams"]["local"]["ok"] is True and h["upstreams"]["local"]["models"] == ["qwen3-1.7b-local"]
+
+        # Explicit FUNCTIONAL_SR_LOCAL_MODELS env var is honored (not clobbered by /v1/models discovery)
+        cfg_pin = Config.from_env({"FUNCTIONAL_SR_LOCAL_URL": slm.url, "FUNCTIONAL_SR_LOCAL_MODELS": "custom-slm-a, custom-slm-b"})
+        assert cfg_pin.local_models == ("custom-slm-a", "custom-slm-b") and cfg_pin.discover_local is False
+        cfg_pin.pool_json, cfg_pin.limits_json, cfg_pin.boat_best = world.tmp / "pool.json", world.tmp / "limits.json", world.tmp / "best.json"
+        cfg_pin.live_json, cfg_pin.pace_json, cfg_pin.outcomes_jsonl = world.tmp / "live.json", world.tmp / "pace.json", None
+        reg_pin = Registry(cfg_pin)
+        assert reg_pin.get("local/custom-slm-a") is not None and reg_pin.get("local/custom-slm-b") is not None
+        assert reg_pin.get("local/qwen3-1.7b-local") is None
+    finally:
+        slm.close()
+
+    # Unreachable :11530 falls back cleanly to qwen3-1.7b-local
+    cfg_down = Config.from_env({"FUNCTIONAL_SR_LOCAL_URL": "http://127.0.0.1:1/v1"})
+    cfg_down.pool_json, cfg_down.limits_json, cfg_down.boat_best = world.tmp / "pool.json", world.tmp / "limits.json", world.tmp / "best.json"
+    cfg_down.live_json, cfg_down.pace_json, cfg_down.outcomes_jsonl = world.tmp / "live.json", world.tmp / "pace.json", None
+    assert Registry(cfg_down).get("local/qwen3-1.7b-local") is not None
+
+    # local-plist defaults to qwen3-1.7b-local
+    assert cli.main(["local-plist"]) == 0
+    plist_out = capsys.readouterr().out
+    assert "qwen3-1.7b-local" in plist_out and "qwen3-1.7b.gguf" in plist_out and "{{" not in plist_out
+
+
+def test_local_passthrough_grammar_logprobs_and_chat_template_kwargs(world, live_server):
+    payload = {
+        "model": "vllm-sr/local",
+        "messages": [{"role": "user", "content": "classify sentiment"}],
+        "grammar": 'root ::= "pos" | "neg"',
+        "logprobs": True,
+        "top_logprobs": 3,
+        "chat_template_kwargs": {"add_generation_prompt": True},
+        "max_tokens": 16,
+    }
+    st, _, _ = call(world, "/v1/chat/completions", payload, **{"X-Privacy-Tier": "T2"})
+    assert st == 200
+    sent = world.local.calls[-1]["body"]
+    assert sent["grammar"] == 'root ::= "pos" | "neg"'
+    assert sent["logprobs"] is True and sent["top_logprobs"] == 3
+    assert sent["chat_template_kwargs"] == {"add_generation_prompt": True, "enable_thinking": False}
+    assert "enable_thinking" not in payload["chat_template_kwargs"]  # input dict never mutated
+
+    # Streaming over real sockets also preserves grammar/logprobs/chat_template_kwargs
+    req = urllib.request.Request(
+        live_server + "/v1/chat/completions",
+        method="POST",
+        headers={"X-Privacy-Tier": "T2", "Content-Type": "application/json"},
+        data=json.dumps({**payload, "stream": True}).encode(),
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.status == 200 and "[DONE]" in r.read().decode()
+    stream_sent = world.local.calls[-1]["body"]
+    assert stream_sent["grammar"] == payload["grammar"] and stream_sent["logprobs"] is True and stream_sent["top_logprobs"] == 3
+    assert stream_sent["chat_template_kwargs"] == {"add_generation_prompt": True, "enable_thinking": False}
+
+
+def test_zero_thinking_injection_routes_payloads_backends_and_opt_in(world):
+    # 1. Mechanical routes (free-classify, free-extract, free-format) preserve exact route model & inject enable_thinking=False
+    for route_model in ("vllm-sr/free-classify", "vllm-sr/free-extract", "vllm-sr/free-format"):
+        st, _, _ = chat(world, route_model, "classify: ok", **{"X-Privacy-Tier": "T0"})
+        assert st == 200
+        sent = world.sr.calls[-1]["body"]
+        assert sent["model"] == route_model
+        assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+
+    # 2. Local route auto-suppresses thinking
+    st, _, _ = chat(world, "vllm-sr/local", "extract json", **{"X-Privacy-Tier": "T2"})
+    assert st == 200 and world.local.calls[-1]["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+    # 3. response_format / grammar / max_tokens <= 256 trigger backend-appropriate suppression
+    nem = ep("boat", id="boat/nvidia/nemotron-3-nano-omni-30b", model="nvidia/nemotron-3-nano-omni-30b", family="nemotron-3-nano-omni-30b")
+    qwen = ep("sr_free", id="vllm-sr/b/groq-qwen3.8-27b", model="vllm-sr/b/groq-qwen3.8-27b", family="qwen3.8-27b")
+    glm = ep("sr_free", id="vllm-sr/b/samba-glm-5.3", model="vllm-sr/b/samba-glm-5.3", family="glm-5.3")
+    ds = ep("boat", id="boat/openrouter/deepseek/deepseek-r1:free", model="openrouter/deepseek/deepseek-r1:free", family="deepseek-r1:free")
+    kimi = ep("boat", id="boat/openrouter/moonshotai/kimi-k2:free", model="openrouter/moonshotai/kimi-k2:free", family="kimi-k2:free")
+    gpt_oss = ep("sr_free", id="vllm-sr/b/groq-gpt-oss-120b", model="vllm-sr/b/groq-gpt-oss-120b", family="gpt-oss-120b")
+    cohere = ep("sr_free", id="vllm-sr/b/cohere-command-a-reasoning", model="vllm-sr/b/cohere-command-a-reasoning", family="command-a-reasoning")
+    claude = ep("paid", id="paid/claude2", model="claude-sonnet-5-5", lane="claude2")
+
+    for trigger in ({"response_format": {"type": "json_object"}}, {"grammar": 'root ::= "ok"'}, {"max_tokens": 256}, {"max_completion_tokens": 128}):
+        base = {"model": "vllm-sr/free", "messages": [{"role": "user", "content": "hi"}], **trigger}
+        for target in (nem, qwen, glm, ds, kimi):
+            out = upstream.upstream_body(target, base)
+            assert out.get("chat_template_kwargs") == {"enable_thinking": False}, (target.id, trigger, out)
+            assert "reasoning_effort" not in out
+        out_gpt = upstream.upstream_body(gpt_oss, base)
+        assert out_gpt.get("reasoning_effort") == "low" and "chat_template_kwargs" not in out_gpt
+        # Strict non-chat_template_kwargs endpoints are never sent unsupported params
+        assert "chat_template_kwargs" not in upstream.upstream_body(cohere, base)
+        assert "chat_template_kwargs" not in upstream.upstream_body(claude, base)
+
+    # 4. Non-mechanical routes with large/unset max_tokens or plain text response_format stay untouched
+    plain = {"model": "vllm-sr/free-reason", "messages": [{"role": "user", "content": "prove it"}], "max_tokens": 1024}
+    assert "chat_template_kwargs" not in upstream.upstream_body(nem, plain)
+    assert "reasoning_effort" not in upstream.upstream_body(gpt_oss, plain)
+    plain_rf = {"model": "vllm-sr/free", "messages": [{"role": "user", "content": "essay"}], "response_format": {"type": "text"}}
+    assert "chat_template_kwargs" not in upstream.upstream_body(nem, plain_rf)
+
+    # 5. Explicit caller opt-in to thinking is ALWAYS honored (never overwritten)
+    st, _, _ = call(world, "/v1/chat/completions", {
+        "model": "vllm-sr/local",
+        "messages": [{"role": "user", "content": "think step by step"}],
+        "max_tokens": 128,
+        "chat_template_kwargs": {"enable_thinking": True},
+    }, **{"X-Privacy-Tier": "T2"})
+    assert st == 200 and world.local.calls[-1]["body"]["chat_template_kwargs"] == {"enable_thinking": True}
+
+    st, _, _ = call(world, "/v1/chat/completions", {
+        "model": "vllm-sr/free-classify",
+        "messages": [{"role": "user", "content": "tricky case"}],
+        "reasoning_effort": "high",
+    }, **{"X-Privacy-Tier": "T0"})
+    assert st == 200
+    assert world.sr.calls[-1]["body"]["reasoning_effort"] == "high"
+    assert "chat_template_kwargs" not in world.sr.calls[-1]["body"]
+
+    # 6. Failover from free-classify (429) to Boat preserves route-triggered suppression on fallback endpoint
+    world.sr.by_model = {"vllm-sr/free-classify": {"status": 429}}
+    st, _, h = chat(world, "vllm-sr/free-classify", "label", **{"X-Privacy-Tier": "T0"})
+    assert st == 200 and h["X-Functional-SR-Kind"] == "boat"
+    assert world.boat.calls[-1]["body"]["chat_template_kwargs"] == {"enable_thinking": False}

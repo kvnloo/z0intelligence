@@ -14,14 +14,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import aodl_bridge, outcomes, security, tokenomics, upstream
 from .config import Config
-from .registry import TIERS, Registry, tier_rank
+from .registry import TIERS, Registry, _extract_model_ids, tier_rank
 
 VIRTUAL = {  # virtual model -> (ceiling tier, description)
-    "vllm-sr/local": ("T3", "Studio llama-server only; nothing leaves the host (T0-T3)"),
+    "vllm-sr/local": ("T3", "Studio llama-server only; nothing leaves the host (T0-T3; thinking auto-suppressed unless opted in)"),
     "vllm-sr/private": ("T1", "paid seats only, needs allow_paid (implied by this model); T0-T1"),
     "vllm-sr/free-private": ("T0", "free pool, T0 public (or T1 attested anonymized); refuses anything more sensitive with 403"),
     "vllm-sr/turbo": ("T0", "fastest free first; session context (brief, tv_state, exchanges) is stripped"),
     "vllm-sr/free": ("T0", "free cascade, best first"),
+    "vllm-sr/free-classify": ("T0", "free classification cascade; thinking auto-suppressed unless opted in"),
+    "vllm-sr/free-extract": ("T0", "free structured extraction cascade; thinking auto-suppressed unless opted in"),
+    "vllm-sr/free-format": ("T0", "free formatting cascade; thinking auto-suppressed unless opted in"),
     "vllm-sr/auto": ("T3", "tier-aware: picks the best permitted endpoint by O14"),
 }
 SNAP_TTL = 3.0
@@ -78,7 +81,9 @@ class App:
         targets = {"mbp_live": self.cfg.sr_url, "mbp_shadow": self.cfg.sr_shadow_url, "boat": self.cfg.boat_url, "local": self.cfg.local_url}
         with cf.ThreadPoolExecutor(len(targets)) as ex:
             probes = dict(zip(targets, ex.map(lambda u: upstream.get_json(u + "/models", self.cfg.probe_timeout), targets.values())))
-        up = {k: {"url": targets[k], "ok": v["ok"], "status": v["status"], "ms": v["ms"], **({"error": v["error"]} if v.get("error") else {})}
+        up = {k: {"url": targets[k], "ok": v["ok"], "status": v["status"], "ms": v["ms"],
+                  **({"models": _extract_model_ids(v["data"])} if k == "local" and v["ok"] and isinstance(v.get("data"), dict) else {}),
+                  **({"error": v["error"]} if v.get("error") else {})}
               for k, v in probes.items()}
         seats = [e for e in reg.endpoints.values() if e.kind == "paid"]
         down = [k for k, v in up.items() if not v["ok"] and k != "mbp_shadow"]
