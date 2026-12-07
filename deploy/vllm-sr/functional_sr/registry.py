@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -117,9 +118,16 @@ def bucket(backend: str) -> str:
     return backend
 
 
-def _limit_rows(limits: dict) -> dict:
+def _limit_rows(limits: dict, *, offers_json: Path | None = None, now: float | None = None) -> dict:
     rows = {f"{m.get('provider')}-{str(m.get('model', '')).split('/')[-1]}": m for m in limits.get("models", [])}
-    return rows | (limits.get("accounts") or {})
+    merged = rows | (limits.get("accounts") or {})
+    if offers_json is not None:
+        sr_dir = str(Path(__file__).resolve().parent.parent)
+        if sr_dir not in sys.path:
+            sys.path.insert(0, sr_dir)
+        import offer_rows_consumer as orc
+        return orc.merge_limit_rows(merged, offers_path=offers_json, now=now)
+    return merged
 
 
 def _extract_model_ids(payload: dict) -> list[str]:
@@ -173,7 +181,7 @@ class Registry:
 
     def _build(self):
         cfg = self.cfg
-        limits = _limit_rows(_json(cfg.limits_json))
+        limits = _limit_rows(_json(cfg.limits_json), offers_json=cfg.offers_json, now=self.now)
         blocked = {k: v for k, v in (_json(cfg.pace_json).get("blocked") or {}).items()
                    if isinstance(v, dict) and float(v.get("until", 0)) > self.now}
         pool = _json(cfg.pool_json).get("rows", [])

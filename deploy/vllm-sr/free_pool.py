@@ -762,14 +762,17 @@ def bucket(backend):
     return backend  # groq-*, samba-*: limits are per model
 
 
-def limits(b):
-    """{"req"|"tok": {window_s: cap}} for a bucket, from limits.json (the one limits table)."""
+def limits(b, offers_path=None, now=None, log=None):
+    """{"req"|"tok": {window_s: cap}} for a bucket, from limits.json overlaid with fresh kerdoios offers."""
     tab = json.loads((HERE / "limits.json").read_text())
     rows = {f"{m['provider']}-{m['model'].split('/')[-1]}": m for m in tab["models"]} | tab.get("accounts", {})
     out = {}
     for k, cap in rows.get(b, {}).items():
         if k in WIN and cap:
             out.setdefault(WIN[k][0], {})[WIN[k][1]] = cap
+    if offers_path is not None or os.environ.get("SR_OFFERS_JSON") or os.environ.get("FUNCTIONAL_SR_OFFERS_JSON"):
+        import offer_rows_consumer as orc
+        out = orc.apply_offer_window_limits(b, out, offers_path=offers_path, now=now, log=log)
     return out
 
 

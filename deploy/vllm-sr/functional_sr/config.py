@@ -63,6 +63,7 @@ class Config:
     boat_best: Path = field(default_factory=lambda: Path.home() / ".local/state/boat-lane/srfree/best.json")
     pool_json: Path = field(default_factory=lambda: SR_DIR / "pool.json")
     limits_json: Path = field(default_factory=lambda: SR_DIR / "limits.json")
+    offers_json: Path | None = None
     pace_json: Path = field(default_factory=lambda: Path.home() / ".z0int/state/posture/free-pace.json")
     outcomes_jsonl: Path | None = None
     saturation_json: Path | None = None
@@ -119,9 +120,13 @@ class Config:
             c.fallback_attempts = max(1, int(env["FUNCTIONAL_SR_FALLBACK_ATTEMPTS"]))
         for attr, key in (("live_json", "FUNCTIONAL_SR_LIVE_JSON"), ("boat_best", "FUNCTIONAL_SR_BOAT_BEST"),
                           ("pool_json", "FUNCTIONAL_SR_POOL_JSON"), ("limits_json", "FUNCTIONAL_SR_LIMITS_JSON"),
-                          ("pace_json", "FUNCTIONAL_SR_PACE_JSON")):
+                          ("offers_json", "FUNCTIONAL_SR_OFFERS_JSON"), ("pace_json", "FUNCTIONAL_SR_PACE_JSON")):
             if env.get(key):
                 setattr(c, attr, Path(env[key]).expanduser())
+        if c.offers_json is None:
+            default_offers = Path.home() / ".local/state/routing/offers.json"
+            if default_offers.exists():
+                c.offers_json = default_offers
         rj = env.get("FUNCTIONAL_SR_ROUTING_JSON")
         c.routing_json = Path(rj).expanduser() if rj else next((p for p in _ROUTING_CANDIDATES if p.exists()), None)
         c.lam = float(env.get("FUNCTIONAL_SR_LAMBDA", c.lam))
