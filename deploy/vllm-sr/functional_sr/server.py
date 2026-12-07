@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import aodl_bridge, outcomes, quota, saturation, security, tokenomics, upstream
+from . import aodl_bridge, direct, outcomes, quota, saturation, security, tokenomics, upstream
 from .config import Config
 from .registry import TIERS, Registry, _extract_model_ids, _json, _limit_rows, tier_rank
 
@@ -94,10 +94,17 @@ class App:
                   **({"error": v["error"]} if v.get("error") else {})}
               for k, v in probes.items()}
         seats = [e for e in reg.endpoints.values() if e.kind == "paid"]
-        down = [k for k, v in up.items() if not v["ok"] and k != "mbp_shadow"]
+        direct_eps = [e for e in reg.endpoints.values() if e.kind == "sr_free" and direct.is_direct_url(e.base_url)]
+        direct_providers = sorted({direct.provider_label(e.base_url) for e in direct_eps})
+        groq_direct = sum(1 for e in direct_eps if saturation.is_groq_endpoint(e))
+        ignored = {"mbp_shadow"} | ({"mbp_live"} if direct_eps else set())
+        down = [k for k, v in up.items() if not v["ok"] and k not in ignored]
         out_sum = self.outcomes.summary()
         return Response(200, {"status": "ok" if not down else "degraded", "control_plane": "up", "uptime_s": round(time.time() - self.started, 1),
-                              "upstreams": up, "live_json": live.public(), "endpoints": len(reg.endpoints),
+                              "upstreams": up,
+                              "direct_free": {"enabled": bool(self.cfg.direct_free), "direct_endpoints": len(direct_eps),
+                                              "groq_direct": groq_direct, "providers": direct_providers},
+                              "live_json": live.public(), "endpoints": len(reg.endpoints),
                               "seats_configured": sum(1 for s in seats if s.configured), "seats": len(seats),
                               "outcomes": {"records": out_sum["records"], "endpoints_measured": out_sum["endpoints_measured"],
                                            "endpoints_verified": out_sum["endpoints_verified"]},
@@ -307,9 +314,10 @@ class App:
             c_tok = int(usage.get("completion_tokens")) if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), (int, float)) else (toks or 0)
             self._record_exec(ep, ok=r.ok, status=r.status, ttft_s=r.elapsed if r.ok else None, total_s=r.elapsed,
                               completion_tokens=toks, error_code=None if r.ok else (r.error or f"http_{r.status}"))
+            err_txt = r.raw[:400].decode("utf-8", "replace") if (r.status == 429 and r.raw) else (r.error or "")
             self.saturation.record(ep.id, status=r.status, prompt_tokens=p_tok if r.ok else 0,
                                    completion_tokens=c_tok if r.ok else 0, headers=r.headers,
-                                   is_groq=saturation.is_groq_endpoint(ep))
+                                   is_groq=saturation.is_groq_endpoint(ep), error_text=err_txt)
             retryable_now = r.retryable or (r.status in (401, 402) and ep is not cands[-1])
             if (r.status and not retryable_now) or r.ok:
                 return Response(r.status, r.body if r.body is not None else {"raw": r.raw.decode("utf-8", "replace")}, meta)

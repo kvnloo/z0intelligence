@@ -73,15 +73,15 @@
    "model": "openai/gpt-oss-safeguard-20b",
    "rpm": 30,
    "rpd": 1000,
-   "tpm": 8000,
+   "tpm": 2000,
    "tpd": 200000,
    "basis": {
-    "rpd": "docs",
-    "tpm": "docs",
+    "rpd": "header",
+    "tpm": "header",
     "rpm": "docs",
     "tpd": "docs"
    },
-   "probe_latency_s": null
+   "probe_latency_s": 0.22
   },
   {
    "provider": "groq",

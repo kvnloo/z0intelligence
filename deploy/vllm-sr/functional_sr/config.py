@@ -63,11 +63,14 @@ class Config:
     boat_best: Path = field(default_factory=lambda: Path.home() / ".local/state/boat-lane/srfree/best.json")
     pool_json: Path = field(default_factory=lambda: SR_DIR / "pool.json")
     limits_json: Path = field(default_factory=lambda: SR_DIR / "limits.json")
+    sr_config_yaml: Path = field(default_factory=lambda: SR_DIR / "config.yaml")
     offers_json: Path | None = None
     pace_json: Path = field(default_factory=lambda: Path.home() / ".z0int/state/posture/free-pace.json")
     outcomes_jsonl: Path | None = None
     saturation_json: Path | None = None
     saturate_free: bool = False
+    direct_free: bool = False
+    env_file: Path | None = None
     seats: list = field(default_factory=list)
     lam: float = 1.0                  # O14 lambda (unmeasured, agreed 2026-10-24)
     live_stale_min: float = 90.0      # live.json older than this is "stale": paid pace unknown, treated as caution
@@ -116,10 +119,24 @@ class Config:
             c.saturate_free = True
         else:
             c.saturate_free = sat_on.strip().lower() not in ("0", "false", "no", "off")
+        direct_on = env.get("FUNCTIONAL_SR_DIRECT_FREE")
+        if direct_on is None or direct_on.strip() == "":
+            c.direct_free = True
+        else:
+            c.direct_free = direct_on.strip().lower() not in ("0", "false", "no", "off")
+        ef = env.get("FUNCTIONAL_SR_ENV_FILE")
+        if ef is None:
+            default_env = Path.home() / ".hermes/.env"
+            c.env_file = default_env if default_env.exists() else None
+        elif ef.strip():
+            c.env_file = Path(ef).expanduser()
+        else:
+            c.env_file = None
         if env.get("FUNCTIONAL_SR_FALLBACK_ATTEMPTS"):
             c.fallback_attempts = max(1, int(env["FUNCTIONAL_SR_FALLBACK_ATTEMPTS"]))
         for attr, key in (("live_json", "FUNCTIONAL_SR_LIVE_JSON"), ("boat_best", "FUNCTIONAL_SR_BOAT_BEST"),
                           ("pool_json", "FUNCTIONAL_SR_POOL_JSON"), ("limits_json", "FUNCTIONAL_SR_LIMITS_JSON"),
+                          ("sr_config_yaml", "FUNCTIONAL_SR_CONFIG_YAML"),
                           ("offers_json", "FUNCTIONAL_SR_OFFERS_JSON"), ("pace_json", "FUNCTIONAL_SR_PACE_JSON")):
             if env.get(key):
                 setattr(c, attr, Path(env[key]).expanduser())
