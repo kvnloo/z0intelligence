@@ -1202,14 +1202,14 @@ def test_tiered_pacer_smooth_scaling_pace_ratio_soft_bands_backoff_and_ewma(worl
 
 def test_local_slm_default_discovery_fallback_and_env_override(world, capsys):
     from functional_sr import cli
-    assert Config().local_models == ("qwen3-1.7b-local",)
+    assert Config().local_models == ("qwen3.5-4b-local",)
     env_default = Config.from_env({})
-    assert env_default.local_models == ("qwen3-1.7b-local",) and env_default.discover_local is True
+    assert env_default.local_models == ("qwen3.5-4b-local",) and env_default.discover_local is True
 
-    # Live /v1/models advertising qwen3-1.7b-local
+    # Live /v1/models advertising qwen3.5-4b-local
     slm = Mock("local-ok", models_payload={
         "object": "list",
-        "data": [{"id": "qwen3-1.7b-local", "owned_by": "llamacpp"}],
+        "data": [{"id": "qwen3.5-4b-local", "owned_by": "llamacpp"}],
     })
     try:
         cfg_disc = Config.from_env({"FUNCTIONAL_SR_LOCAL_URL": slm.url})
@@ -1220,10 +1220,10 @@ def test_local_slm_default_discovery_fallback_and_env_override(world, capsys):
         cfg_disc.pace_json = world.tmp / "pace.json"
         cfg_disc.outcomes_jsonl = None
         reg = Registry(cfg_disc)
-        assert reg.get("local/qwen3-1.7b-local") is not None
+        assert reg.get("local/qwen3.5-4b-local") is not None
 
         h = srv.App(cfg_disc).handle("GET", "/health", {}, None).body
-        assert h["upstreams"]["local"]["ok"] is True and h["upstreams"]["local"]["models"] == ["qwen3-1.7b-local"]
+        assert h["upstreams"]["local"]["ok"] is True and h["upstreams"]["local"]["models"] == ["qwen3.5-4b-local"]
 
         # Explicit FUNCTIONAL_SR_LOCAL_MODELS env var is honored (not clobbered by /v1/models discovery)
         cfg_pin = Config.from_env({"FUNCTIONAL_SR_LOCAL_URL": slm.url, "FUNCTIONAL_SR_LOCAL_MODELS": "custom-slm-a, custom-slm-b"})
@@ -1232,20 +1232,20 @@ def test_local_slm_default_discovery_fallback_and_env_override(world, capsys):
         cfg_pin.live_json, cfg_pin.pace_json, cfg_pin.outcomes_jsonl = world.tmp / "live.json", world.tmp / "pace.json", None
         reg_pin = Registry(cfg_pin)
         assert reg_pin.get("local/custom-slm-a") is not None and reg_pin.get("local/custom-slm-b") is not None
-        assert reg_pin.get("local/qwen3-1.7b-local") is None
+        assert reg_pin.get("local/qwen3.5-4b-local") is None
     finally:
         slm.close()
 
-    # Unreachable :11530 falls back cleanly to qwen3-1.7b-local
+    # Unreachable :11530 falls back cleanly to qwen3.5-4b-local
     cfg_down = Config.from_env({"FUNCTIONAL_SR_LOCAL_URL": "http://127.0.0.1:1/v1"})
     cfg_down.pool_json, cfg_down.limits_json, cfg_down.boat_best = world.tmp / "pool.json", world.tmp / "limits.json", world.tmp / "best.json"
     cfg_down.live_json, cfg_down.pace_json, cfg_down.outcomes_jsonl = world.tmp / "live.json", world.tmp / "pace.json", None
-    assert Registry(cfg_down).get("local/qwen3-1.7b-local") is not None
+    assert Registry(cfg_down).get("local/qwen3.5-4b-local") is not None
 
-    # local-plist defaults to qwen3-1.7b-local
+    # local-plist defaults to qwen3.5-4b-local
     assert cli.main(["local-plist"]) == 0
     plist_out = capsys.readouterr().out
-    assert "qwen3-1.7b-local" in plist_out and "qwen3-1.7b.gguf" in plist_out and "{{" not in plist_out
+    assert "qwen3.5-4b-local" in plist_out and "Qwen3.5-4B-Q4_K_M.gguf" in plist_out and "16384" in plist_out and "{{" not in plist_out
 
 
 def test_local_passthrough_grammar_logprobs_and_chat_template_kwargs(world, live_server):

@@ -80,7 +80,7 @@ A `/v1/lanes` lane is replayable as-is: send `request_model` to `base_url` with 
 {"id": "demo", "tier": "T0", "prompt": "Name the capital of France.",
  "root": {"op": "reducer",
           "inputs": {"op": "race", "branches": [{"select": {"endpoint": "vllm-sr/b/groq-gpt-oss-120b"}}, {"select": {"endpoint": "vllm-sr/b/groq-gpt-oss-20b"}}]},
-          "reducer": {"select": {"endpoint": "local/qwen3-1.7b-local"}}}}
+          "reducer": {"select": {"endpoint": "local/qwen3.5-4b-local"}}}}
 ```
 Selectors: `endpoint`/`endpoints`, `models` (list of keys, or K), `lanes`, `family`, `pinned`, `tier` (a node may raise the tier, never lower it); a node with no selector gets the best permitted
 endpoint for the tier. Accepted inputs: native (`root`), HOTL/AODL 0.2 (`intentGraph` + `policies.kinds`/`fanIn`), hermes-aodl (`pattern` + `lanes`).
@@ -101,7 +101,7 @@ python3 -m pytest functional_sr                      # synthetic fixtures + loop
 ```
 
 Config (env): `FUNCTIONAL_SR_{HOST,PORT,SR_URL,SR_SHADOW_URL,BOAT_URL,LOCAL_URL,LOCAL_MODELS,DISCOVER_LOCAL,LIVE_JSON,ROUTING_JSON,LAMBDA,TIMEOUT}`; `VLLM_SR_URL`/`ROUTER_BASE` are honored like the rest of this dir.
-Studio's local `llama-server` (`com.zer0.local-slm`) runs on `http://127.0.0.1:11530/v1`: by default `Config.from_env()` auto-discovers models from `/v1/models` with fallback `qwen3-1.7b-local`, while setting `FUNCTIONAL_SR_LOCAL_MODELS` explicitly pins the local model list (unless `FUNCTIONAL_SR_DISCOVER_LOCAL=1` is also set). If `:11530` is unreachable, T2/T3 requests fail closed with 502 `upstream_unavailable` rather than spilling.
+Studio's local `llama-server` (`com.zer0.local-slm`) runs on `http://127.0.0.1:11530/v1`: by default `Config.from_env()` auto-discovers models from `/v1/models` with fallback `qwen3.5-4b-local`, while setting `FUNCTIONAL_SR_LOCAL_MODELS` explicitly pins the local model list (unless `FUNCTIONAL_SR_DISCOVER_LOCAL=1` is also set). If `:11530` is unreachable, T2/T3 requests fail closed with 502 `upstream_unavailable` rather than spilling.
 Paid seats are dispatched to a bridge you configure (`FUNCTIONAL_SR_SEAT_BRIDGE_URL`, one OpenAI-compatible endpoint that picks the seat from `X-Seat-Lane`, e.g. the Hermes directsdk bridge; `FUNCTIONAL_SR_CHATGPT_URL`;
 or a JSON list in `FUNCTIONAL_SR_SEATS`). Unconfigured seats show `configured: false` and answer 503.
 

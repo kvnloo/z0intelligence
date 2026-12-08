@@ -36,7 +36,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("plist", help="print the LaunchAgent plist rendered for this checkout (install only through the pc card)")
     p.add_argument("--repo", default=str(HERE.parents[2]))
     p = sub.add_parser("local-plist", help="print the LaunchAgent plist for Studio local llama-server on :11530")
-    p.add_argument("--model-path", default=str(Path.home() / ".local/share/z0live/phone-slm/qwen3-1.7b.gguf"))
+    p.add_argument("--model-path", default=str(Path.home() / ".local/share/z0live/phone-slm/Qwen3.5-4B-Q4_K_M.gguf"))
     p.add_argument("--alias", default=DEFAULT_LOCAL_MODEL)
     p.add_argument("--port", type=int, default=11530)
     sub.add_parser("outcomes", help="summarize recency-decayed execution & verified outcome stats")

@@ -13,7 +13,7 @@ DEFAULT_SR = "http://100.78.215.21:30899/v1"      # mbp live
 DEFAULT_SR_SHADOW = "http://100.78.215.21:30898/v1"
 DEFAULT_BOAT = "http://127.0.0.1:8109/v1"          # Boat shim (srfree)
 DEFAULT_LOCAL = "http://127.0.0.1:11530/v1"        # Studio llama-server (never leaves the host)
-DEFAULT_LOCAL_MODEL = "qwen3-1.7b-local"
+DEFAULT_LOCAL_MODEL = "qwen3.5-4b-local"
 
 _ROUTING_CANDIDATES = (
     Path.home() / "workspace/repos/home/policy/routing.json",
