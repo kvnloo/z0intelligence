@@ -20,7 +20,7 @@
     <string>-ngl</string>
     <string>99</string>
     <string>-c</string>
-    <string>8192</string>
+    <string>16384</string>
     <string>--parallel</string>
     <string>2</string>
     <string>--flash-attn</string>
