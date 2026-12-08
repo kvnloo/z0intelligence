@@ -22,7 +22,7 @@
     <string>-c</string>
     <string>16384</string>
     <string>--parallel</string>
-    <string>2</string>
+    <string>4</string>
     <string>--flash-attn</string>
     <string>on</string>
   </array>
