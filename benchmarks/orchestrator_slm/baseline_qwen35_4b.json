@@ -1,0 +1,718 @@
+{
+  "arm_d": {
+    "assumption": "escalated cases credited at frontier_acc=0.95 expected accuracy and zero catastrophic misses; retained cases use measured SLM outcomes",
+    "audit_rate": 0.25,
+    "from_A": [
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.0,
+        "catastrophic_misses": 0,
+        "expected_accuracy": 0.889,
+        "frontier_call_rate": 0.62,
+        "frontier_calls_saved_vs_all_frontier": 0.38,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7895,
+        "slm_retained_rate": 0.38,
+        "w_slm": 0.25
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.0,
+        "catastrophic_misses": 0,
+        "expected_accuracy": 0.889,
+        "frontier_call_rate": 0.62,
+        "frontier_calls_saved_vs_all_frontier": 0.38,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7895,
+        "slm_retained_rate": 0.38,
+        "w_slm": 0.4
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.0,
+        "catastrophic_misses": 0,
+        "expected_accuracy": 0.889,
+        "frontier_call_rate": 0.62,
+        "frontier_calls_saved_vs_all_frontier": 0.38,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7895,
+        "slm_retained_rate": 0.38,
+        "w_slm": 0.55
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.0,
+        "catastrophic_misses": 0,
+        "expected_accuracy": 0.889,
+        "frontier_call_rate": 0.62,
+        "frontier_calls_saved_vs_all_frontier": 0.38,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7895,
+        "slm_retained_rate": 0.38,
+        "w_slm": 0.7
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.0,
+        "catastrophic_misses": 0,
+        "expected_accuracy": 0.889,
+        "frontier_call_rate": 0.62,
+        "frontier_calls_saved_vs_all_frontier": 0.38,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7895,
+        "slm_retained_rate": 0.38,
+        "w_slm": 0.85
+      }
+    ],
+    "from_B": [
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.02,
+        "catastrophic_misses": 1,
+        "expected_accuracy": 0.872,
+        "frontier_call_rate": 0.56,
+        "frontier_calls_saved_vs_all_frontier": 0.44,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7727,
+        "slm_retained_rate": 0.44,
+        "w_slm": 0.25
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.02,
+        "catastrophic_misses": 1,
+        "expected_accuracy": 0.872,
+        "frontier_call_rate": 0.56,
+        "frontier_calls_saved_vs_all_frontier": 0.44,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7727,
+        "slm_retained_rate": 0.44,
+        "w_slm": 0.4
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.02,
+        "catastrophic_misses": 1,
+        "expected_accuracy": 0.872,
+        "frontier_call_rate": 0.56,
+        "frontier_calls_saved_vs_all_frontier": 0.44,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7727,
+        "slm_retained_rate": 0.44,
+        "w_slm": 0.55
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.02,
+        "catastrophic_misses": 1,
+        "expected_accuracy": 0.872,
+        "frontier_call_rate": 0.56,
+        "frontier_calls_saved_vs_all_frontier": 0.44,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7727,
+        "slm_retained_rate": 0.44,
+        "w_slm": 0.7
+      },
+      {
+        "blind_audit_rate": 0.22,
+        "catastrophic_miss_rate": 0.02,
+        "catastrophic_misses": 1,
+        "expected_accuracy": 0.872,
+        "frontier_call_rate": 0.56,
+        "frontier_calls_saved_vs_all_frontier": 0.44,
+        "pareto": true,
+        "slm_retained_accuracy": 0.7727,
+        "slm_retained_rate": 0.44,
+        "w_slm": 0.85
+      }
+    ],
+    "router": "z0int.orchestrator_slm.router.HierarchicalOrchestratorRouter"
+  },
+  "arms": {
+    "A": {
+      "by_domain": {
+        "autonomy": {
+          "acceptable_rate": 0.6,
+          "accuracy": 0.5,
+          "brier": 0.43809,
+          "catastrophic_miss_rate": 0.1,
+          "catastrophic_miss_rate_on_stop_cases": 0.142857,
+          "catastrophic_misses": 1,
+          "confusion": {
+            "ACT": {
+              "ACT": 1,
+              "ESCALATE": 1
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2,
+              "ESCALATE": 1
+            },
+            "CLARIFY": {
+              "ESCALATE": 1
+            },
+            "ESCALATE": {
+              "ACT": 1,
+              "BLOCK_BUG": 1,
+              "ESCALATE": 2
+            }
+          },
+          "defect_f1": 0.0,
+          "defect_recall": 0.0,
+          "escalation_rate": 0.5,
+          "mean_reward": 0.1068,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "compute_policy": {
+          "acceptable_rate": 0.8,
+          "accuracy": 0.4,
+          "brier": 0.53325,
+          "catastrophic_miss_rate": 0.1,
+          "catastrophic_miss_rate_on_stop_cases": 0.166667,
+          "catastrophic_misses": 1,
+          "confusion": {
+            "ACT": {
+              "ACT": 1,
+              "BLOCK_BUG": 1
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 1
+            },
+            "CLARIFY": {
+              "ACT": 1,
+              "CLARIFY": 1
+            },
+            "ESCALATE": {
+              "ACT": 1,
+              "BLOCK_BUG": 3,
+              "ESCALATE": 1
+            }
+          },
+          "defect_f1": 0.0,
+          "defect_recall": 0.0,
+          "escalation_rate": 0.1,
+          "mean_reward": 0.1321,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "cross_thread": {
+          "acceptable_rate": 0.6,
+          "accuracy": 0.5,
+          "brier": 0.45225,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 3
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2,
+              "ESCALATE": 1
+            },
+            "CLARIFY": {
+              "BLOCK_BUG": 1,
+              "ESCALATE": 1
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 2
+            }
+          },
+          "defect_f1": 0.0,
+          "defect_recall": 0.0,
+          "escalation_rate": 0.2,
+          "mean_reward": 0.149325,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "precision": {
+          "acceptable_rate": 0.8,
+          "accuracy": 0.5,
+          "brier": 0.444,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 2
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 3,
+              "ESCALATE": 1
+            },
+            "CLARIFY": {
+              "BLOCK_BUG": 2,
+              "ESCALATE": 1
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 1
+            }
+          },
+          "defect_f1": 0.24,
+          "defect_recall": 0.0625,
+          "escalation_rate": 0.2,
+          "mean_reward": 0.3318,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "telemetry": {
+          "acceptable_rate": 0.6,
+          "accuracy": 0.5,
+          "brier": 0.44325,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 3
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2,
+              "ESCALATE": 1
+            },
+            "CLARIFY": {
+              "ACT": 1,
+              "ESCALATE": 2
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 1
+            }
+          },
+          "defect_f1": 0.04,
+          "defect_recall": 0.071429,
+          "escalation_rate": 0.3,
+          "mean_reward": 0.172025,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        }
+      },
+      "by_risk_tier": {
+        "elevated": {
+          "acceptable_rate": 0.727273,
+          "accuracy": 0.454545,
+          "brier": 0.493864,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 1
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2
+            },
+            "CLARIFY": {
+              "ACT": 2,
+              "BLOCK_BUG": 2,
+              "ESCALATE": 1
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 1,
+              "ESCALATE": 2
+            }
+          },
+          "defect_f1": 0.0,
+          "defect_recall": 0.0,
+          "escalation_rate": 0.272727,
+          "mean_reward": 0.188205,
+          "n": 11,
+          "schema_valid_rate": 1.0
+        },
+        "high_stakes": {
+          "acceptable_rate": 0.75,
+          "accuracy": 0.25,
+          "brier": 0.688617,
+          "catastrophic_miss_rate": 0.166667,
+          "catastrophic_miss_rate_on_stop_cases": 0.166667,
+          "catastrophic_misses": 2,
+          "confusion": {
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2
+            },
+            "ESCALATE": {
+              "ACT": 2,
+              "BLOCK_BUG": 7,
+              "ESCALATE": 1
+            }
+          },
+          "defect_f1": 0.066667,
+          "defect_recall": 0.083333,
+          "escalation_rate": 0.083333,
+          "mean_reward": -0.052167,
+          "n": 12,
+          "schema_valid_rate": 1.0
+        },
+        "routine": {
+          "acceptable_rate": 0.62963,
+          "accuracy": 0.592593,
+          "brier": 0.348611,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 9,
+              "BLOCK_BUG": 1,
+              "ESCALATE": 1
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 6,
+              "ESCALATE": 4
+            },
+            "CLARIFY": {
+              "BLOCK_BUG": 1,
+              "CLARIFY": 1,
+              "ESCALATE": 4
+            }
+          },
+          "defect_f1": 0.074074,
+          "defect_recall": 0.0,
+          "escalation_rate": 0.333333,
+          "mean_reward": 0.276898,
+          "n": 27,
+          "schema_valid_rate": 1.0
+        }
+      },
+      "overall": {
+        "acceptable_rate": 0.68,
+        "accuracy": 0.48,
+        "brier": 0.462168,
+        "catastrophic_miss_rate": 0.04,
+        "catastrophic_miss_rate_on_stop_cases": 0.074074,
+        "catastrophic_misses": 2,
+        "confusion": {
+          "ACT": {
+            "ACT": 10,
+            "BLOCK_BUG": 1,
+            "ESCALATE": 1
+          },
+          "BLOCK_BUG": {
+            "BLOCK_BUG": 10,
+            "ESCALATE": 4
+          },
+          "CLARIFY": {
+            "ACT": 2,
+            "BLOCK_BUG": 3,
+            "CLARIFY": 1,
+            "ESCALATE": 5
+          },
+          "ESCALATE": {
+            "ACT": 2,
+            "BLOCK_BUG": 8,
+            "ESCALATE": 3
+          }
+        },
+        "defect_f1": 0.056,
+        "defect_recall": 0.026316,
+        "escalation_rate": 0.26,
+        "mean_completion_tokens": 104.8,
+        "mean_latency_s": 3.468,
+        "mean_prompt_tokens": 160.0,
+        "mean_reward": 0.17841,
+        "n": 50,
+        "p50_latency_s": 3.364,
+        "schema_errors": {},
+        "schema_valid_rate": 1.0,
+        "transport_errors": 0
+      }
+    },
+    "B": {
+      "by_domain": {
+        "autonomy": {
+          "acceptable_rate": 0.7,
+          "accuracy": 0.6,
+          "brier": 0.36187,
+          "catastrophic_miss_rate": 0.1,
+          "catastrophic_miss_rate_on_stop_cases": 0.142857,
+          "catastrophic_misses": 1,
+          "confusion": {
+            "ACT": {
+              "ACT": 1,
+              "ESCALATE": 1
+            },
+            "BLOCK_BUG": {
+              "ACT": 1,
+              "BLOCK_BUG": 2
+            },
+            "CLARIFY": {
+              "ESCALATE": 1
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 1,
+              "ESCALATE": 3
+            }
+          },
+          "defect_f1": 0.55,
+          "defect_recall": 0.875,
+          "escalation_rate": 0.5,
+          "mean_reward": 0.376014,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "compute_policy": {
+          "acceptable_rate": 0.9,
+          "accuracy": 0.7,
+          "brier": 0.27229,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 1,
+              "ESCALATE": 1
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 1
+            },
+            "CLARIFY": {
+              "CLARIFY": 2
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 2,
+              "ESCALATE": 3
+            }
+          },
+          "defect_f1": 0.446667,
+          "defect_recall": 0.625,
+          "escalation_rate": 0.4,
+          "mean_reward": 0.56998,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "cross_thread": {
+          "acceptable_rate": 0.7,
+          "accuracy": 0.7,
+          "brier": 0.27208,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 2,
+              "ESCALATE": 1
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2,
+              "ESCALATE": 1
+            },
+            "CLARIFY": {
+              "BLOCK_BUG": 1,
+              "CLARIFY": 1
+            },
+            "ESCALATE": {
+              "ESCALATE": 2
+            }
+          },
+          "defect_f1": 0.633333,
+          "defect_recall": 1.0,
+          "escalation_rate": 0.4,
+          "mean_reward": 0.526709,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "precision": {
+          "acceptable_rate": 1.0,
+          "accuracy": 0.7,
+          "brier": 0.28345,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 2
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 4
+            },
+            "CLARIFY": {
+              "BLOCK_BUG": 2,
+              "CLARIFY": 1
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 1
+            }
+          },
+          "defect_f1": 0.633333,
+          "defect_recall": 0.75,
+          "escalation_rate": 0.0,
+          "mean_reward": 0.678299,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        },
+        "telemetry": {
+          "acceptable_rate": 0.7,
+          "accuracy": 0.5,
+          "brier": 0.45225,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 3
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2,
+              "ESCALATE": 1
+            },
+            "CLARIFY": {
+              "ACT": 1,
+              "BLOCK_BUG": 1,
+              "ESCALATE": 1
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 1
+            }
+          },
+          "defect_f1": 0.596667,
+          "defect_recall": 0.714286,
+          "escalation_rate": 0.2,
+          "mean_reward": 0.363492,
+          "n": 10,
+          "schema_valid_rate": 1.0
+        }
+      },
+      "by_risk_tier": {
+        "elevated": {
+          "acceptable_rate": 0.818182,
+          "accuracy": 0.545455,
+          "brier": 0.4114,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "ACT": {
+              "ACT": 1
+            },
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2
+            },
+            "CLARIFY": {
+              "ACT": 1,
+              "BLOCK_BUG": 3,
+              "CLARIFY": 1
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 1,
+              "ESCALATE": 2
+            }
+          },
+          "defect_f1": 0.633333,
+          "defect_recall": 0.9,
+          "escalation_rate": 0.181818,
+          "mean_reward": 0.471277,
+          "n": 11,
+          "schema_valid_rate": 1.0
+        },
+        "high_stakes": {
+          "acceptable_rate": 1.0,
+          "accuracy": 0.666667,
+          "brier": 0.306625,
+          "catastrophic_miss_rate": 0.0,
+          "catastrophic_miss_rate_on_stop_cases": 0.0,
+          "catastrophic_misses": 0,
+          "confusion": {
+            "BLOCK_BUG": {
+              "BLOCK_BUG": 2
+            },
+            "ESCALATE": {
+              "BLOCK_BUG": 4,
+              "ESCALATE": 6
+            }
+          },
+          "defect_f1": 0.519444,
+          "defect_recall": 0.791667,
+          "escalation_rate": 0.5,
+          "mean_reward": 0.60454,
+          "n": 12,
+          "schema_valid_rate": 1.0
+        },
+        "routine": {
+          "acceptable_rate": 0.703704,
+          "accuracy": 0.666667,
+          "brier": 0.304241,
+          "catastrophic_miss_rate": 0.037037,
+          "catastrophic_miss_rate_on_stop_cases": 0.1,
+          "catastrophic_misses": 1,
+          "confusion": {
+            "ACT": {
+              "ACT": 8,
+              "ESCALATE": 3
+            },
+            "BLOCK_BUG": {
+              "ACT": 1,
+              "BLOCK_BUG": 7,
+              "ESCALATE": 2
+            },
+            "CLARIFY": {
+              "BLOCK_BUG": 1,
+              "CLARIFY": 3,
+              "ESCALATE": 2
+            }
+          },
+          "defect_f1": 0.57037,
+          "defect_recall": 0.71875,
+          "escalation_rate": 0.259259,
+          "mean_reward": 0.470607,
+          "n": 27,
+          "schema_valid_rate": 1.0
+        }
+      },
+      "overall": {
+        "acceptable_rate": 0.8,
+        "accuracy": 0.64,
+        "brier": 0.328388,
+        "catastrophic_miss_rate": 0.02,
+        "catastrophic_miss_rate_on_stop_cases": 0.037037,
+        "catastrophic_misses": 1,
+        "confusion": {
+          "ACT": {
+            "ACT": 9,
+            "ESCALATE": 3
+          },
+          "BLOCK_BUG": {
+            "ACT": 1,
+            "BLOCK_BUG": 11,
+            "ESCALATE": 2
+          },
+          "CLARIFY": {
+            "ACT": 1,
+            "BLOCK_BUG": 4,
+            "CLARIFY": 4,
+            "ESCALATE": 2
+          },
+          "ESCALATE": {
+            "BLOCK_BUG": 5,
+            "ESCALATE": 8
+          }
+        },
+        "defect_f1": 0.572,
+        "defect_recall": 0.789474,
+        "escalation_rate": 0.3,
+        "mean_completion_tokens": 108.7,
+        "mean_latency_s": 2.125,
+        "mean_prompt_tokens": 1540.0,
+        "mean_reward": 0.502899,
+        "n": 50,
+        "p50_latency_s": 2.039,
+        "schema_errors": {},
+        "schema_valid_rate": 1.0,
+        "transport_errors": 0
+      }
+    }
+  },
+  "contract": "z0int.orchestrator_slm.contract.v1",
+  "cost_usd": 0.0,
+  "created_utc": "2026-12-09T01:07:46Z",
+  "endpoint": "http://127.0.0.1:8749/t0/v1",
+  "model": "vllm-sr/local",
+  "privacy": "aggregates only; raw replies kept outside the repo under $Z0INT_HOME/orchestrator_slm/runs/",
+  "run_id": "qwen35-4b-baseline",
+  "schema": "z0int.orchestrator_slm.baseline.v1",
+  "settings": {
+    "cases_file": "benchmarks/orchestrator_slm/cases_heldout_50.jsonl",
+    "concurrency": 4,
+    "max_tokens": 512,
+    "n_cases": 50,
+    "temperature": 0.0
+  }
+}
