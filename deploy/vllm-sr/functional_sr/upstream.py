@@ -25,6 +25,8 @@ NO_THINK_ROUTES = frozenset({
     "vllm-sr/local",
 })
 NO_THINK_MAX_TOKENS = 256
+# gpt-oss style reasoning models spend max_tokens on reasoning first; below this budget they can return content="".
+REASONING_MIN_MAX_TOKENS = 1024
 
 # Backends that accept `chat_template_kwargs={"enable_thinking": False}` (Qwen3/3.5, GLM, Nemotron, DeepSeek, Kimi, llama.cpp).
 _CHAT_TEMPLATE_THINK_RE = re.compile(
@@ -136,6 +138,14 @@ def _caller_set_thinking(body: dict) -> bool:
     return False
 
 
+def _small_token_budget(body: dict) -> bool:
+    for tok_key in ("max_tokens", "max_completion_tokens"):
+        val = body.get(tok_key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and 0 < val < REASONING_MIN_MAX_TOKENS:
+            return True
+    return False
+
+
 def should_suppress_thinking(ep: Endpoint, body: dict, requested_model: str | None = None) -> bool:
     """True on mechanical/structured/local routes or constrained payloads unless caller explicitly opted in."""
     if _caller_set_thinking(body):
@@ -159,9 +169,14 @@ def should_suppress_thinking(ep: Endpoint, body: dict, requested_model: str | No
 
 def apply_thinking_suppression(ep: Endpoint, out: dict, requested_model: str | None = None) -> dict:
     """Inject backend-safe thinking suppression into `out` without sending unsupported params to strict endpoints."""
+    ident = f"{ep.id} {ep.model} {ep.family}"
+    # gpt-oss / OpenAI-reasoning: a sub-1024 token budget can be fully eaten by reasoning (empty content).
+    if (ep.kind != "local" and not _caller_set_thinking(out) and _small_token_budget(out)
+            and _REASONING_EFFORT_RE.search(ident)):
+        out["reasoning_effort"] = "low"
+        return out
     if not should_suppress_thinking(ep, out, requested_model=requested_model):
         return out
-    ident = f"{ep.id} {ep.model} {ep.family}"
     if ep.kind == "local":
         ctk = dict(out["chat_template_kwargs"]) if isinstance(out.get("chat_template_kwargs"), dict) else {}
         ctk["enable_thinking"] = False

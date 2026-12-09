@@ -1279,6 +1279,14 @@ GONE = re.compile(r"no longer available|end of life|does not exist|model_not_fou
 PER_IP = {KILO: 3, OVH: 1, LLM7: 1}  # keyless hosts that limit per caller IP: requests in flight from one egress IP
 
 
+REASONING_MIN_MAX_TOKENS = 1024
+
+
+def reasoning_effort_for(model, max_tokens):
+    """True when a gpt-oss model gets a budget small enough that reasoning tokens can leave content empty."""
+    return "gpt-oss" in (model or "").lower() and (max_tokens or 0) < REASONING_MIN_MAX_TOKENS
+
+
 def broadcast(prompt, cands=None, st=None, max_tokens=512, timeout=90, deadline_s=180, retry_within=90):
     """ONE prompt to EVERY free model at the same time, within each model's rate limit.
 
@@ -1313,8 +1321,10 @@ def broadcast(prompt, cands=None, st=None, max_tokens=512, timeout=90, deadline_
             if sem:
                 sem.acquire()
             try:
-                code, out, dt = call(base, env, model, {"messages": [{"role": "user", "content": prompt}],
-                                                        "max_tokens": max_tokens}, timeout)
+                payload = {"messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens}
+                if reasoning_effort_for(model, max_tokens):
+                    payload["reasoning_effort"] = "low"  # gpt-oss: reasoning would otherwise exhaust max_tokens
+                code, out, dt = call(base, env, model, payload, timeout)
             finally:
                 if sem:
                     sem.release()
