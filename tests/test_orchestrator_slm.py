@@ -5,6 +5,7 @@ and skips unless ``Z0INT_SLM_LIVE=1``.
 """
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import subprocess
@@ -285,6 +286,16 @@ def _no_subprocess(monkeypatch):
 @pytest.mark.parametrize("backend", ["a100", "tpu"])
 def test_dry_run_plan_calls_nothing_and_leaks_nothing(backend, monkeypatch, capsys):
     _no_subprocess(monkeypatch)
+    blocked = ("torch", "jax", "trl")
+    real_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        if name.split(".", 1)[0] in blocked:
+            raise AssertionError(f"dry-run must not import {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    before = {m for m in blocked if m in sys.modules}
     assert tg.main(["--dry-run", "--backend", backend, "--stage", "sft+grpo", "--run-id", "aacb60e7"]) == 0
     out = capsys.readouterr().out
     plan = json.loads(out)
@@ -294,8 +305,7 @@ def test_dry_run_plan_calls_nothing_and_leaks_nothing(backend, monkeypatch, caps
     assert ("--provisioning-model=SPOT" in create) if backend == "a100" else ("--spot" in create and "v5p-8" in create)
     assert "/Users/" not in out and "--project=$GCP_PROJECT" in create
     assert firewall_findings(out) == []
-    for mod in ("torch", "jax", "trl"):
-        assert mod not in sys.modules
+    assert {m for m in blocked if m in sys.modules} == before
 
 
 def test_dry_run_honours_project_env(monkeypatch, capsys):
