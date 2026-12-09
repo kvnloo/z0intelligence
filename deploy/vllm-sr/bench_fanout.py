@@ -18,7 +18,7 @@ lock = threading.Lock(); inflight = 0; peak = 0
 
 def call(i):
     global inflight, peak
-    body = json.dumps({"model": "vllm-sr/auto", "messages": [{"role": "user", "content": TASKS[i]}], "max_tokens": 300}).encode()
+    body = json.dumps({"model": "vllm-sr/auto", "messages": [{"role": "user", "content": TASKS[i]}], "max_tokens": 1024}).encode()
     req = urllib.request.Request(ROUTER, data=body, method="POST",
                                  headers={"Content-Type": "application/json", "User-Agent": "turbo-bench/1"})
     with lock:
