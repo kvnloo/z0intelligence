@@ -49,6 +49,7 @@ games = [
   "vizdoom>=1.2.4",
 ]
 [tool.setuptools.package-data]
+"z0int.training" = ["training_models.json"]
 "z0int.optchat" = ["*.mjs"]
 
 [tool.setuptools.packages.find]
