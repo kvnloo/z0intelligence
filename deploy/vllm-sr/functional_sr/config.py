@@ -75,6 +75,7 @@ class Config:
     shield_deadline_ms: float = 80.0
     shield_conf_thresh: float = 0.95
     shield_temp: float = 2.22592
+    shield_idle_unload_s: float = 300.0  # 0 disables idle unload of the Voltron MLX model
     saturate_free: bool = False
     direct_free: bool = False
     env_file: Path | None = None
@@ -141,6 +142,8 @@ class Config:
             c.shield_conf_thresh = float(env["FUNCTIONAL_SR_SHIELD_CONF_THRESH"])
         if env.get("FUNCTIONAL_SR_SHIELD_TEMP"):
             c.shield_temp = float(env["FUNCTIONAL_SR_SHIELD_TEMP"])
+        if env.get("FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S", "").strip():
+            c.shield_idle_unload_s = max(0.0, float(env["FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S"]))
         sat_on = env.get("FUNCTIONAL_SR_SATURATE_FREE")
         if sat_on is None or sat_on.strip() == "":
             c.saturate_free = True

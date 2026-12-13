@@ -17,12 +17,14 @@ Core invariants (z0 memory control-plane contract + engram.z0_contract.v1):
 """
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import math
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -419,6 +421,37 @@ def render_p0_prompt_block(request_text: str, slot_map: Mapping[str, str], evide
     return "\n".join(lines)
 
 
+DEFAULT_IDLE_UNLOAD_S = 300.0
+DEFAULT_CACHE_TRIM_BYTES = 256 * 1024 * 1024
+
+
+def _mlx_clear_cache() -> bool:
+    """Release MLX's Metal free-list cache (staging buffers). Never imports mlx itself."""
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return False
+    fn = getattr(mx, "clear_cache", None)
+    if fn is None:
+        fn = getattr(getattr(mx, "metal", None), "clear_cache", None)
+    if fn is None:
+        return False
+    fn()
+    return True
+
+
+def _mlx_cache_bytes() -> int:
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return 0
+    fn = getattr(mx, "get_cache_memory", None) or getattr(getattr(mx, "metal", None), "get_cache_memory", None)
+    return int(fn()) if fn is not None else 0
+
+
+def _release_memory() -> None:
+    gc.collect()
+    _mlx_clear_cache()
+
+
 class VoltronMlxBackend:
     """Lazy Apple Silicon lfm3-mlx Q4 g64 backend. Never imports mlx/transformers until first call."""
 
@@ -432,6 +465,9 @@ class VoltronMlxBackend:
         gs: int = 64,
         max_t: int = 1024,
         model_id: str = "voltron-1.3-mini-v3-q4",
+        idle_unload_s: float = DEFAULT_IDLE_UNLOAD_S,
+        cache_trim_bytes: int = DEFAULT_CACHE_TRIM_BYTES,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.model_path = Path(model_path)
         self.lfm3_repo = Path(lfm3_repo) if lfm3_repo else Path.home() / "workspace/repos/lfm3-mlx"
@@ -447,6 +483,21 @@ class VoltronMlxBackend:
         self._sym_ids: list[int] = []
         self._sym_set: set[int] = set()
         self._think_id: int = -1
+        self.idle_unload_s = max(0.0, float(idle_unload_s))
+        self.cache_trim_bytes = int(cache_trim_bytes)
+        self._clock = clock
+        self._last_used_mono = clock()
+        self._unload_count = 0
+        self._stop = threading.Event()
+        self._reaper: threading.Thread | None = None
+
+    def telemetry(self) -> dict[str, Any]:
+        """Content-free backend state: scalars only."""
+        return {
+            "backend_loaded": self._loaded,
+            "idle_unload_s": self.idle_unload_s,
+            "unload_count": self._unload_count,
+        }
 
     def _check_gate(self) -> None:
         if not self.llm_gate_path.is_file():
@@ -460,54 +511,110 @@ class VoltronMlxBackend:
         if proc.returncode != 0:
             raise RuntimeError(f"llm_gate refused local MLX load (rc={proc.returncode})")
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            self._check_gate()
-            import sys
-            if self.lfm3_repo.is_dir() and str(self.lfm3_repo) not in sys.path:
-                sys.path.insert(0, str(self.lfm3_repo))
-            from lfm3_mlx.model import build
-            from transformers import AutoTokenizer
+    def _load_locked(self) -> None:
+        """Load model + tokenizer. Caller holds self._lock."""
+        self._check_gate()
+        if self.lfm3_repo.is_dir() and str(self.lfm3_repo) not in sys.path:
+            sys.path.insert(0, str(self.lfm3_repo))
+        from lfm3_mlx.model import build
+        from transformers import AutoTokenizer
 
-            tok = AutoTokenizer.from_pretrained(str(self.model_path), trust_remote_code=True, local_files_only=True)
-            prefix = "<|im_start|>assistant\n<think></think>"
-            base_ids = tok.encode(prefix, add_special_tokens=False)
-            sym_ids: list[int] = []
-            for sym in SYMBOLS:
-                full = tok.encode(prefix + sym, add_special_tokens=False)
-                if len(full) != len(base_ids) + 1 or full[:-1] != base_ids:
-                    raise RuntimeError(f"Symbol {sym!r} is not a single token in {self.model_path}")
-                sym_ids.append(int(full[-1]))
-            think_ids = tok.encode("<think>", add_special_tokens=False)
-            m, _ = build(str(self.model_path), maxT=self.max_t, bits=self.bits, gs=self.gs, q3_w2=False)
-            self._tok = tok
-            self._model = m
-            self._sym_ids = sym_ids
-            self._sym_set = set(sym_ids)
-            self._think_id = int(think_ids[0]) if len(think_ids) == 1 else -1
-            self._loaded = True
-
-    def score(self, request_text: str, slot_map: Mapping[str, str], evidence: Sequence[str], partition: PartitionKey) -> ReflexOutput:
-        self._ensure_loaded()
+        tok = AutoTokenizer.from_pretrained(str(self.model_path), trust_remote_code=True, local_files_only=True)
+        prefix = "<|im_start|>assistant\n<think></think>"
+        base_ids = tok.encode(prefix, add_special_tokens=False)
+        sym_ids: list[int] = []
+        for sym in SYMBOLS:
+            full = tok.encode(prefix + sym, add_special_tokens=False)
+            if len(full) != len(base_ids) + 1 or full[:-1] != base_ids:
+                raise RuntimeError(f"Symbol {sym!r} is not a single token in {self.model_path}")
+            sym_ids.append(int(full[-1]))
+        think_ids = tok.encode("<think>", add_special_tokens=False)
+        m, _ = build(str(self.model_path), maxT=self.max_t, bits=self.bits, gs=self.gs, q3_w2=False)
         import mlx.core as mx
 
-        msgs = [
-            {"role": "system", "content": P0_SYSTEM_PROMPT},
-            {"role": "user", "content": render_p0_prompt_block(request_text, slot_map, evidence)},
-        ]
-        try:
-            prompt = self._tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
-        except TypeError:
-            prompt = self._tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-        ids = self._tok.encode(prompt, add_special_tokens=False)
-        if len(ids) > self.max_t - 4:
-            ids = ids[: self.max_t - 4]
+        mx.eval(m.parameters())
+        self._tok = tok
+        self._model = m
+        self._sym_ids = sym_ids
+        self._sym_set = set(sym_ids)
+        self._think_id = int(think_ids[0]) if len(think_ids) == 1 else -1
+        self._loaded = True
+        # build() stages the full BF16 weights before in-place Q4; MLX keeps those buffers in its
+        # free-list cache. Drop transient refs and hand them back to the OS.
+        del m, tok
+        _release_memory()
 
+    def _ensure_loaded_locked(self) -> None:
+        if not self._loaded:
+            self._load_locked()
+            self._last_used_mono = self._clock()
+            self._start_reaper()
+
+    def _unload_locked(self) -> None:
+        self._model = None
+        self._tok = None
+        self._sym_ids = []
+        self._sym_set = set()
+        self._loaded = False
+        self._unload_count += 1
+        _release_memory()
+
+    def reap_once(self) -> bool:
+        """Unload if idle >= idle_unload_s. Returns True if it unloaded. Deterministic seam for tests."""
+        if self.idle_unload_s <= 0:
+            return False
         with self._lock:
+            if not self._loaded or self._clock() - self._last_used_mono < self.idle_unload_s:
+                return False
+            self._unload_locked()
+            return True
+
+    def _start_reaper(self) -> None:
+        if self.idle_unload_s <= 0 or (self._reaper is not None and self._reaper.is_alive()):
+            return
+        self._stop.clear()
+        t = threading.Thread(target=self._reap_loop, name="shield-mlx-reaper", daemon=True)
+        self._reaper = t
+        t.start()
+
+    def _reap_loop(self) -> None:
+        interval = min(max(self.idle_unload_s / 4.0, 0.05), 30.0)
+        while not self._stop.wait(interval):
+            if self.reap_once():
+                return  # restarted by the next load
+
+    def close(self) -> None:
+        """Stop the reaper and release the model. Idempotent."""
+        self._stop.set()
+        t = self._reaper
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=5.0)
+        self._reaper = None
+        with self._lock:
+            if self._loaded:
+                self._model = None
+                self._tok = None
+                self._loaded = False
+                _release_memory()
+
+    def score(self, request_text: str, slot_map: Mapping[str, str], evidence: Sequence[str], partition: PartitionKey) -> ReflexOutput:
+        # One critical section for load + inference: the reaper can never unload between them.
+        with self._lock:
+            self._ensure_loaded_locked()
+            import mlx.core as mx
+
+            msgs = [
+                {"role": "system", "content": P0_SYSTEM_PROMPT},
+                {"role": "user", "content": render_p0_prompt_block(request_text, slot_map, evidence)},
+            ]
+            try:
+                prompt = self._tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+            except TypeError:
+                prompt = self._tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            ids = self._tok.encode(prompt, add_special_tokens=False)
+            if len(ids) > self.max_t - 4:
+                ids = ids[: self.max_t - 4]
+
             t0 = time.perf_counter()
             x = mx.array([ids], dtype=mx.int32)
             cache = self._model.new_cache(1)
@@ -518,6 +625,10 @@ class VoltronMlxBackend:
             wall_ms = (time.perf_counter() - t0) * 1000.0
             lg5 = tuple(float(v) for v in lg5_arr.tolist())
             top1 = int(top1_arr.item())
+            del x, cache, lg, lg5_arr, top1_arr
+            if self.cache_trim_bytes > 0 and _mlx_cache_bytes() > self.cache_trim_bytes:
+                _release_memory()
+            self._last_used_mono = self._clock()
 
         return ReflexOutput(
             logits5=lg5,  # type: ignore[arg-type]
@@ -628,8 +739,10 @@ class KnownStateShield:
         temp: float = DEFAULT_TEMP,
         trace_dir: Path | None = None,
         model_path: Path | None = None,
+        idle_unload_s: float = DEFAULT_IDLE_UNLOAD_S,
     ) -> None:
         self.store = store
+        self._idle_unload_s = float(idle_unload_s)
         self._backend = backend
         self._model_path = model_path
         self.shadow_only = bool(shadow_only)
@@ -644,9 +757,14 @@ class KnownStateShield:
         if self._backend is not None:
             return self._backend
         if self._model_path is not None and self._model_path.exists():
-            self._backend = VoltronMlxBackend(self._model_path)
+            self._backend = VoltronMlxBackend(self._model_path, idle_unload_s=self._idle_unload_s)
             return self._backend
         return None
+
+    def close(self) -> None:
+        close = getattr(self._backend, "close", None)
+        if callable(close):
+            close()
 
     def status(self) -> dict[str, Any]:
         return {
@@ -657,6 +775,8 @@ class KnownStateShield:
             "temp": self.temp,
             "backend_configured": bool(self._backend is not None or (self._model_path and self._model_path.exists())),
             "backend_loaded": bool(getattr(self._backend, "_loaded", self._backend is not None)),
+            "idle_unload_s": self._idle_unload_s,
+            "unload_count": int(getattr(self._backend, "_unload_count", 0)),
             "trace_dir_configured": self.trace_dir is not None,
             "cache_entries": len(self._exact_cache),
             "telemetry": self.store.summary(),
