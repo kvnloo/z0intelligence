@@ -9,6 +9,7 @@ import os
 import stat
 import sys
 import threading
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -378,3 +379,241 @@ def test_http_endpoints_and_no_eager_mlx_import(tmp_path):
         httpd.shutdown()
         httpd.server_close()
     assert "mlx" not in sys.modules
+
+
+# ---------------------------------------------------------------------------
+# VoltronMlxBackend memory lifecycle (fake mlx.core + fake load; no MLX/transformers import)
+# ---------------------------------------------------------------------------
+
+class _Arr:
+    def __init__(self, v):
+        self.v = v
+
+    def tolist(self):
+        return list(self.v)
+
+    def item(self):
+        return self.v
+
+
+class _FakeMx:
+    int32 = "int32"
+    cache_bytes = 0
+
+    def __init__(self):
+        self.clears = 0
+
+    def clear_cache(self):
+        self.clears += 1
+        self.cache_bytes = 0
+
+    def get_cache_memory(self):
+        return self.cache_bytes
+
+    @staticmethod
+    def array(x, dtype=None):
+        return _Arr(x)
+
+    @staticmethod
+    def take(lg, idx):
+        return _Arr([0.0, 1.0, 2.0, 3.0, 4.0])
+
+    @staticmethod
+    def argmax(lg):
+        return _Arr(4)
+
+    @staticmethod
+    def eval(*a):
+        return None
+
+
+class _Logits:
+    def __getitem__(self, k):
+        return _Arr([0.0])
+
+
+class _FakeModel:
+    def new_cache(self, n):
+        return object()
+
+    def __call__(self, x, cache):
+        return _Logits()
+
+
+class _Tok:
+    def apply_chat_template(self, msgs, **kw):
+        return "p"
+
+    def encode(self, s, add_special_tokens=False):
+        return [1, 2, 3]
+
+
+class FakeLoadBackend(sh.VoltronMlxBackend):
+    loads = 0
+
+    def _load_locked(self):
+        type(self).loads += 1
+        self._tok, self._model = _Tok(), _FakeModel()
+        self._sym_ids = [1, 2, 3, 4, 5]
+        self._sym_set = set(self._sym_ids)
+        self._loaded = True
+        sh._release_memory()
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def fake_mx(monkeypatch):
+    mx = _FakeMx()
+    pkg = types.ModuleType("mlx")
+    pkg.core = mx
+    monkeypatch.setitem(sys.modules, "mlx", pkg)
+    monkeypatch.setitem(sys.modules, "mlx.core", mx)
+    FakeLoadBackend.loads = 0
+    return mx
+
+
+PK = sh.PartitionKey("known_state.resolve", "a" * 64, "public")
+SLOTS = {"A": "a", "B": "b", "C": "c", "D": "d"}
+
+
+def _backend(clock, **kw):
+    return FakeLoadBackend("/nonexistent", llm_gate_path="/nonexistent/gate", clock=clock, **kw)
+
+
+def test_cache_cleared_on_load_and_gc_collected(fake_mx, monkeypatch):
+    collected = []
+    monkeypatch.setattr(sh.gc, "collect", lambda *a: collected.append(1) or 0)
+    be = _backend(FakeClock(), idle_unload_s=0)
+    be.score("q", SLOTS, [], PK)
+    assert fake_mx.clears == 1 and len(collected) == 1  # once, on load
+    be.score("q", SLOTS, [], PK)
+    assert fake_mx.clears == 1  # warm score under threshold: no extra clear
+
+
+def test_cache_trimmed_after_score_over_threshold(fake_mx):
+    be = _backend(FakeClock(), idle_unload_s=0, cache_trim_bytes=100)
+    be.score("q", SLOTS, [], PK)
+    base = fake_mx.clears
+    fake_mx.cache_bytes = 500
+    be.score("q", SLOTS, [], PK)
+    assert fake_mx.clears == base + 1
+
+
+def test_mlx_clear_cache_falls_back_to_metal(monkeypatch):
+    calls = []
+
+    class M:
+        class metal:
+            @staticmethod
+            def clear_cache():
+                calls.append(1)
+
+    monkeypatch.setitem(sys.modules, "mlx.core", M)
+    assert sh._mlx_clear_cache() is True and calls == [1]
+    monkeypatch.delitem(sys.modules, "mlx.core")
+    assert sh._mlx_clear_cache() is False
+
+
+def test_idle_unload_releases_model_and_reloads_on_next_score(fake_mx):
+    clk = FakeClock()
+    be = _backend(clk, idle_unload_s=300.0)
+    try:
+        be.score("q", SLOTS, [], PK)
+        assert be.telemetry() == {"backend_loaded": True, "idle_unload_s": 300.0, "unload_count": 0}
+        clk.t += 299.0
+        assert be.reap_once() is False and be._loaded
+        clk.t += 2.0
+        before = fake_mx.clears
+        assert be.reap_once() is True
+        assert be._model is None and be._tok is None and not be._loaded
+        assert be.telemetry()["unload_count"] == 1 and fake_mx.clears == before + 1
+        out = be.score("q", SLOTS, [], PK)  # transparent reload
+        assert out.logits5 == (0.0, 1.0, 2.0, 3.0, 4.0)
+        assert be._loaded and FakeLoadBackend.loads == 2
+    finally:
+        be.close()
+
+
+def test_idle_unload_zero_disables_unload_and_reaper(fake_mx):
+    clk = FakeClock()
+    be = _backend(clk, idle_unload_s=0)
+    be.score("q", SLOTS, [], PK)
+    clk.t += 10**6
+    assert be.reap_once() is False and be._loaded and be._unload_count == 0
+    assert be._reaper is None
+
+
+def test_reaper_thread_unloads_and_close_leaves_no_thread(fake_mx):
+    import time as _t
+
+    be = FakeLoadBackend("/nonexistent", llm_gate_path="/nonexistent/gate", idle_unload_s=0.2)
+    be.score("q", SLOTS, [], PK)
+    reaper = be._reaper
+    assert reaper is not None and reaper.is_alive()
+    deadline = _t.monotonic() + 5.0
+    while be._loaded and _t.monotonic() < deadline:
+        _t.sleep(0.02)
+    assert not be._loaded and be._unload_count == 1
+    be.score("q", SLOTS, [], PK)  # reload right after unload must still be covered by a reaper
+    assert be._reaper is not None and be._reaper.is_alive()
+    deadline = _t.monotonic() + 5.0
+    while be._loaded and _t.monotonic() < deadline:
+        _t.sleep(0.02)
+    assert not be._loaded and be._unload_count == 2  # second idle unload fires
+    be.close()
+    be.close()  # idempotent
+    assert not be._loaded
+    assert not any(t.name == "shield-mlx-reaper" and t.is_alive() for t in threading.enumerate())
+
+
+def test_concurrent_scores_and_reaps_never_see_unloaded_model(fake_mx):
+    clk = FakeClock()
+    be = _backend(clk, idle_unload_s=1.0)
+    errors = []
+
+    def scorer():
+        try:
+            for _ in range(50):
+                be.score("q", SLOTS, [], PK)
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    def reaper():
+        for _ in range(200):
+            clk.t += 5.0
+            be.reap_once()
+
+    ts = [threading.Thread(target=scorer) for _ in range(4)] + [threading.Thread(target=reaper)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    be.close()
+    assert errors == []
+    assert be._unload_count >= 1
+
+
+def test_config_idle_unload_env_parsing(tmp_path):
+    assert Config.from_env({}).shield_idle_unload_s == 300.0
+    assert Config.from_env({"FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S": "42.5"}).shield_idle_unload_s == 42.5
+    assert Config.from_env({"FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S": "0"}).shield_idle_unload_s == 0.0
+    assert Config.from_env({"FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S": "-5"}).shield_idle_unload_s == 0.0
+    assert Config.from_env({"FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S": " "}).shield_idle_unload_s == 300.0
+
+
+def test_shield_status_surfaces_backend_telemetry(fake_mx, tmp_path):
+    be = _backend(FakeClock(), idle_unload_s=0)
+    shield = sh.KnownStateShield(store=sh.ShieldStore(None), backend=be, idle_unload_s=0.0)
+    st = shield.status()
+    assert st["idle_unload_s"] == 0.0 and st["unload_count"] == 0 and st["backend_loaded"] is False
+    be.score("q", SLOTS, [], PK)
+    assert shield.status()["backend_loaded"] is True
+    shield.close()
+    assert shield.status()["backend_loaded"] is False

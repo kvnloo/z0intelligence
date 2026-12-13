@@ -70,6 +70,7 @@ class App:
             temp=cfg.shield_temp,
             trace_dir=cfg.shield_trace_dir,
             model_path=cfg.shield_model_path,
+            idle_unload_s=cfg.shield_idle_unload_s,
         )
         self._snap, self._at, self._lock = None, 0.0, threading.Lock()
         self._boat_health, self._boat_health_at = None, 0.0
@@ -500,7 +501,7 @@ def build_server(cfg: Config, app: App | None = None) -> tuple[ThreadingHTTPServ
 
 def serve(cfg: Config | None = None):
     cfg = cfg or Config.from_env()
-    srv, _ = build_server(cfg)
+    srv, app = build_server(cfg)
     print(f"functional-sr listening on http://{cfg.host}:{cfg.port}/v1 (sr={cfg.sr_url} boat={cfg.boat_url} local={cfg.local_url})", flush=True)
     try:
         srv.serve_forever()
@@ -508,3 +509,4 @@ def serve(cfg: Config | None = None):
         pass
     finally:
         srv.server_close()
+        app.shield.close()
