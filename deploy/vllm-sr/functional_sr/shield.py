@@ -529,7 +529,7 @@ class VoltronMlxBackend:
                 raise RuntimeError(f"Symbol {sym!r} is not a single token in {self.model_path}")
             sym_ids.append(int(full[-1]))
         think_ids = tok.encode("<think>", add_special_tokens=False)
-        m, _ = build(str(self.model_path), maxT=self.max_t, bits=self.bits, gs=self.gs, q3_w2=False)
+        m, build_cfg = build(str(self.model_path), maxT=self.max_t, bits=self.bits, gs=self.gs, q3_w2=False)
         import mlx.core as mx
 
         mx.eval(m.parameters())
@@ -541,7 +541,7 @@ class VoltronMlxBackend:
         self._loaded = True
         # build() stages the full BF16 weights before in-place Q4; MLX keeps those buffers in its
         # free-list cache. Drop transient refs and hand them back to the OS.
-        del m, tok
+        del m, build_cfg, tok
         _release_memory()
 
     def _ensure_loaded_locked(self) -> None:
@@ -580,16 +580,17 @@ class VoltronMlxBackend:
     def _reap_loop(self) -> None:
         interval = min(max(self.idle_unload_s / 4.0, 0.05), 30.0)
         while not self._stop.wait(interval):
-            if self.reap_once():
-                return  # restarted by the next load
+            # Keep running across unloads (until close()): exiting here races with a reload,
+            # where _start_reaper() would still see this thread alive and skip respawning.
+            self.reap_once()
 
     def close(self) -> None:
         """Stop the reaper and release the model. Idempotent."""
         self._stop.set()
-        t = self._reaper
+        with self._lock:
+            t, self._reaper = self._reaper, None
         if t is not None and t is not threading.current_thread():
             t.join(timeout=5.0)
-        self._reaper = None
         with self._lock:
             if self._loaded:
                 self._model = None

@@ -561,7 +561,12 @@ def test_reaper_thread_unloads_and_close_leaves_no_thread(fake_mx):
     while be._loaded and _t.monotonic() < deadline:
         _t.sleep(0.02)
     assert not be._loaded and be._unload_count == 1
-    be.score("q", SLOTS, [], PK)  # reload restarts the reaper
+    be.score("q", SLOTS, [], PK)  # reload right after unload must still be covered by a reaper
+    assert be._reaper is not None and be._reaper.is_alive()
+    deadline = _t.monotonic() + 5.0
+    while be._loaded and _t.monotonic() < deadline:
+        _t.sleep(0.02)
+    assert not be._loaded and be._unload_count == 2  # second idle unload fires
     be.close()
     be.close()  # idempotent
     assert not be._loaded
