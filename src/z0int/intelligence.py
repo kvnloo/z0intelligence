@@ -15,6 +15,31 @@ from .functions.jev import assess_claim, ensure_credential
 REGISTRY = Path(__file__).resolve().parents[2] / 'manifests/capabilities.v1.json'
 _LAYA_LOCK = threading.Lock()
 _LAYA = None
+_REGISTRY_CACHE_LOCK = threading.Lock()
+_REGISTRY_CACHE: dict[str, tuple[tuple[int, int], dict, str]] = {}
+
+
+def clear_routing_cache() -> None:
+    """Clear in-process stat-validated registry cache (useful in tests)."""
+    with _REGISTRY_CACHE_LOCK:
+        _REGISTRY_CACHE.clear()
+
+
+def _load_registry_cached() -> tuple[dict, str]:
+    """Load capabilities registry + SHA-256, invalidated immediately on (path, mtime_ns, size) change."""
+    resolved = str(REGISTRY.resolve())
+    st = os.stat(REGISTRY)
+    sig = (st.st_mtime_ns, st.st_size)
+    with _REGISTRY_CACHE_LOCK:
+        hit = _REGISTRY_CACHE.get(resolved)
+        if hit is not None and hit[0] == sig:
+            return hit[1], hit[2]
+    raw = REGISTRY.read_bytes()
+    registry = json.loads(raw.decode('utf-8'))
+    digest = hashlib.sha256(raw).hexdigest()
+    with _REGISTRY_CACHE_LOCK:
+        _REGISTRY_CACHE[resolved] = (sig, registry, digest)
+    return registry, digest
 
 
 def validate(args):
@@ -43,13 +68,117 @@ def routing_snapshot(args):
     """Resolve configuration/availability outside the pure routing function."""
     from .automatic import evidenced
     from .provider_saturation import snapshot as provider_snapshot
-    registry=json.loads(REGISTRY.read_text())
+    registry, registry_sha256 = _load_registry_cached()
     policy,providers=configuration()
-    return {'registry':registry,'registry_sha256':hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
+    return {'registry':registry,'registry_sha256':registry_sha256,
         'policy':policy,'providers':providers,'provider_health':{p:provider_snapshot(p,policy) for p in ('jev','local')},
         'available_providers':{p for p,c in providers.items() if available(p,c)},
         'jev_available':bool(ensure_credential()) if args['function']=='evidence_sufficiency' else False,
         'evidenced_indices':{n for n,e in enumerate(registry['entries']) if evidenced(e)}}
+
+
+class StandingRouteCache:
+    """Layer-0 decision-equivalence cache for ``route(args, routing_snapshot(args))``.
+
+    Caches pure typed routing outcomes keyed by minimal sufficient projection ``phi(args)`` and a
+    dependency epoch. Always validates ``args`` first so invalid inputs raise identical ``ValueError``,
+    falls back to the unchanged incumbent on misses or text-dependent general delegation, and invalidates
+    immediately on watched-file ``(mtime_ns, size)`` changes (``mode='sync_stat'``) or explicit
+    ``invalidate()`` / ``epoch`` updates (``mode='event'``).
+    """
+
+    def __init__(self, *, mode: str = 'sync_stat') -> None:
+        if mode not in ('sync_stat', 'event'):
+            raise ValueError(f'unsupported mode: {mode!r}')
+        self.mode = mode
+        self._lock = threading.Lock()
+        self._epoch: object = None
+        self._tiny_max: int = 0
+        self._overhead_ms: float = 0.0
+        self._table: dict[tuple, dict] = {}
+        self.hits = 0
+        self.misses = 0
+        self.invalidations = 0
+
+    @staticmethod
+    def _watched_paths() -> tuple[Path, ...]:
+        return (
+            REGISTRY,
+            REGISTRY.parent / 'worker_routing.v1.json',
+            paths.home() / 'config' / 'worker_routing.local.json',
+        )
+
+    def _stat_epoch(self) -> tuple:
+        sig: list[object] = [str(paths.home()), bool(os.environ.get('TYPESAFE_API_KEY'))]
+        for p in self._watched_paths():
+            try:
+                st = os.stat(p)
+                sig.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append(None)
+        return tuple(sig)
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._epoch = None
+            self._table.clear()
+            self.invalidations += 1
+
+    def _sync_epoch_locked(self, event_epoch: object) -> None:
+        ep = self._stat_epoch() if self.mode == 'sync_stat' else event_epoch
+        if ep != self._epoch:
+            self._epoch = ep
+            self._table.clear()
+            registry, _ = _load_registry_cached()
+            pol = registry['delegation_policy']
+            self._tiny_max = int(pol['tiny_parent_tokens_max'])
+            self._overhead_ms = float(max(pol['default_overhead_ms'], pol['observed_workflow_overhead_ms']))
+            self.invalidations += 1
+
+    def _phi(self, args: dict) -> tuple | None:
+        fn = args['function']
+        auto = bool(args.get('automatic', False))
+        free_only = bool(args.get('free_only', False))
+        allow_remote = bool(args.get('allow_remote', False))
+        exp = bool(args.get('experimental', False))
+        if fn == 'evidence_sufficiency':
+            st = args.get('state')
+            valid_st = isinstance(st, dict) and set(st) == {'question', 'evidence'} and all(
+                isinstance(v, str) and v for v in st.values()
+            )
+            if not valid_st:
+                return None
+            return (fn, auto, free_only, allow_remote, exp, True, False, False)
+        if fn == 'verification_needed':
+            st = args.get('state')
+            valid_st = isinstance(st, dict) and {'files_changed', 'tests_run', 'user_asked_ship'} <= set(st)
+            if not valid_st:
+                return None
+            return (fn, auto, free_only, allow_remote, exp, True, False, False)
+        gt_tiny = args.get('expected_parent_tokens', 0) > self._tiny_max
+        gt_over = args.get('expected_parent_ms', 0) > self._overhead_ms
+        if gt_tiny and gt_over:
+            return None  # text-dependent general delegation abstains cleanly to incumbent
+        return (fn, auto, free_only, allow_remote, exp, False, gt_tiny, gt_over)
+
+    def route(self, args: dict, *, event_epoch: object = 0) -> dict:
+        validate(args)
+        with self._lock:
+            self._sync_epoch_locked(event_epoch)
+            ep = self._epoch
+            key = self._phi(args)
+            if key is not None:
+                hit = self._table.get(key)
+                if hit is not None:
+                    self.hits += 1
+                    return copy.deepcopy(hit)
+        snap = routing_snapshot(args)
+        res = route(args, snap)
+        with self._lock:
+            self.misses += 1
+            if key is not None and ep == self._epoch:
+                self._table[key] = copy.deepcopy(res)
+        return res
 
 
 def paid_jev_exception(policy, args, entry):
