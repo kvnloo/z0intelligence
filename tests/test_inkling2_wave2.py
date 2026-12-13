@@ -10,6 +10,35 @@ import pytest
 from benchmarks.inkling2_wave2 import panels
 
 
+def test_unfenced():
+    from benchmarks.inkling2_wave2.extraction import unfenced
+
+    ref = {"prompt": "def f(x):\n", "entry_point": "f"}
+    assert unfenced("    return x\n", ref) == "def f(x):\n    return x"
+    assert unfenced("def f(x): return x", ref) == "def f(x): return x"
+    assert unfenced("```python\nreturn x\n```", ref) is None
+
+
+def test_local_scorers(monkeypatch):
+    if not os.getenv("W2_ITEMS"):
+        pytest.skip("set W2_ITEMS for the frozen local grader")
+    from benchmarks.inkling2_wave2.extraction import unfenced
+    from benchmarks.inkling2_wave2.wasi_grade import runner
+
+    monkeypatch.syspath_prepend(str(Path(os.environ["W2_ITEMS"]).parent / "harness"))
+    import score_arm1
+
+    for answer in ("C", "A"):
+        result = score_arm1.score(
+            {"bench": "gpqa", "text": "</think>Answer: C"}, {"answer": answer}
+        )
+        assert result["correct"] == (answer == "C")
+    run = runner(Path(os.environ["W2_TRAIN"]).parent / "cpython-w2")
+    for body, ok in [("    return x", True), ("return x+1", False)]:
+        code = unfenced(body, {"prompt": "def f(x):", "entry_point": "f"})
+        assert (run(code + "\nassert f(2)==2")[0] == 0) == ok
+
+
 def test_real_admission():
     if not os.getenv("W2_ITEMS"):
         pytest.skip("set W2_ITEMS and W2_TRAIN for local ID admission")

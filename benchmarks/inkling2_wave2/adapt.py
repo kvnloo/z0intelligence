@@ -90,7 +90,7 @@ def train(model, tok, arm, pulse):
         pulse.touch()
         print(arm, j, loss.item(), norm.item(), flush=True)
         if j % 4 == 0:
-            tmp = Path("weights.pt")
+            tmp = out / ".weights.tmp"
             torch.save({k: v.detach().cpu() for k, v in params.items()}, tmp)
             tmp.replace(out / "weights.pt")
             print(

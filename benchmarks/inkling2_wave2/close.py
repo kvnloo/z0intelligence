@@ -26,6 +26,34 @@ def reconcile(path, name):
         fcntl.flock(ledger, fcntl.LOCK_EX)
         ledger.seek(0)
         events = [r for r in map(json.loads, ledger) if r.get("name") == name]
+        if [r["event"] for r in events] == ["reserve"]:
+            reservation = events[0]
+            zone = reservation["zone"]
+            (op,) = compute("operations", "list", f'--filter=targetLink~"/{name}$"')
+            if not (
+                op["targetLink"].endswith(
+                    f"/projects/kraj-gpu-credits/zones/{zone}/instances/{name}"
+                )
+                and op["operationType"] == "insert"
+                and op["status"] == "DONE"
+                and [e["code"] for e in op["error"]["errors"]] == ["QUOTA_EXCEEDED"]
+            ):
+                raise ValueError("not a confirmed quota rejection")
+            for resource in ("instances", "disks"):
+                if compute(resource, "list", f"--filter=name={name}"):
+                    raise ValueError("still present")
+            event = {
+                "ts": dt.datetime.now(dt.UTC).isoformat(),
+                "name": name,
+                "zone": zone,
+                "event": "quota_rejected",
+                "reserved_usd": -reservation["reserved_usd"],
+                "estimated_usd": 0,
+                "ops": [op["name"]],
+            }
+            print(json.dumps(event), file=ledger)
+            print(event)
+            return
         if [r["event"] for r in events] != ["reserve", "create"]:
             raise ValueError("unexpected lifecycle")
         reservation = events[0]

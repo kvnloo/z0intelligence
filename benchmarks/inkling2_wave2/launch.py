@@ -21,6 +21,8 @@ def launch(root, name, zone, arm, panel, batch, cap):
     ) or not re.fullmatch("z0tq-w2-eval-[a-z0-9-]{1,30}", name):
         raise ValueError("scope")
     if panel not in {
+        "b4f28fe2a7bf13c4a6fe301d95b20e79aca78820625ad5ee2b186c34d6ca6772",
+        "f2a272571df8e589213e906bc97fd353873eb01d0e2a90542cca40a385a18584",
         "9d64b0efcb8f191381baa41e3dd77ae6e8d12d56d24d9415211c66bd30fb3356",
         "aa0fc910124a7913d1d00f4ca0506641897c60b0209e24facf064d118282e627",
         "f2ccc789556e5b669b5690ead70de2f11e2437132e2475bdb21f6935bbc8a12a",
