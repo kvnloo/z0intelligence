@@ -1,0 +1,106 @@
+"""Reserve the full Spot lifetime before submitting one frozen dev worker."""
+
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+
+def launch(root, name, zone, arm, panel, batch, cap):
+    if zone not in (
+        "us-central1-a",
+        "us-central1-b",
+        "us-central1-c",
+        "us-east1-b",
+        "us-west1-b",
+    ) or not re.fullmatch("z0tq-w2-eval-[a-z0-9-]{1,30}", name):
+        raise ValueError("scope")
+    if panel not in {
+        "9d64b0efcb8f191381baa41e3dd77ae6e8d12d56d24d9415211c66bd30fb3356",
+        "aa0fc910124a7913d1d00f4ca0506641897c60b0209e24facf064d118282e627",
+        "f2ccc789556e5b669b5690ead70de2f11e2437132e2475bdb21f6935bbc8a12a",
+    }:
+        raise ValueError("unknown dev panel")
+    rate = 1.30 if arm == "V0" else 2.60
+    machine = "a2-highgpu-1g" if arm == "V0" else "a2-highgpu-2g"
+    script = root / (name + ".sh")
+    digest = subprocess.check_output(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("package.py")),
+            name,
+            str(root),
+            arm,
+            panel,
+            batch,
+            cap,
+        ],
+        text=True,
+    ).strip()
+    if hashlib.sha256(script.read_bytes()).hexdigest() != digest:
+        raise ValueError("package changed")
+    with (root / "spend_wave2.jsonl").open("r+") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        records = list(map(json.loads, file))
+        if records[0]["reserved_usd"] != 7.8 or any(
+            r.get("name") == name for r in records
+        ):
+            raise ValueError("invalid ledger or reused name")
+        total = sum(r.get("reserved_usd", 0) for r in records)
+        if total < 7.8 or total + rate * 2 > 60:
+            raise ValueError("budget")
+
+        def log(event, amount):
+            row = {
+                "ts": dt.datetime.now(dt.UTC).isoformat(),
+                "name": name,
+                "zone": zone,
+                "event": event,
+                "rate": rate,
+                "reserved_usd": amount,
+                "sha256": digest,
+                "arm": arm,
+                "panel": panel,
+            }
+            print(json.dumps(row), file=file, flush=True)
+            os.fsync(file.fileno())
+            print(row, flush=True)
+
+        log("reserve", rate * 2)
+        subprocess.run(
+            [
+                "gcloud",
+                "compute",
+                "instances",
+                "create",
+                name,
+                "--project=kraj-gpu-credits",
+                "--zone=" + zone,
+                "--machine-type=" + machine,
+                "--provisioning-model=SPOT",
+                "--instance-termination-action=DELETE",
+                "--maintenance-policy=TERMINATE",
+                "--max-run-duration=7200s",
+                "--boot-disk-type=pd-balanced",
+                "--boot-disk-auto-delete",
+                "--boot-disk-size=180GB",
+                "--image=gpu-slm-golden-v1",
+                "--image-project=kraj-gpu-credits",
+                "--labels=z0int_queue=1,owner=astra",
+                "--scopes=storage-rw",
+                "--metadata-from-file=startup-script=" + str(script),
+                "--format=value(name,status)",
+            ],
+            check=True,
+            timeout=180,
+        )
+        log("create", 0)
+
+
+if __name__ == "__main__":
+    launch(Path(sys.argv[1]), *sys.argv[2:])
