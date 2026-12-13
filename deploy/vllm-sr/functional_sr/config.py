@@ -68,6 +68,13 @@ class Config:
     pace_json: Path = field(default_factory=lambda: Path.home() / ".z0int/state/posture/free-pace.json")
     outcomes_jsonl: Path | None = None
     saturation_json: Path | None = None
+    shield_shadow_jsonl: Path | None = None
+    shield_trace_dir: Path | None = None
+    shield_model_path: Path | None = None
+    shield_shadow_only: bool = True
+    shield_deadline_ms: float = 80.0
+    shield_conf_thresh: float = 0.95
+    shield_temp: float = 2.22592
     saturate_free: bool = False
     direct_free: bool = False
     env_file: Path | None = None
@@ -114,6 +121,26 @@ class Config:
             c.saturation_json = Path(sat_env).expanduser()
         else:
             c.saturation_json = None
+        sh_env = env.get("FUNCTIONAL_SR_SHIELD_JSONL")
+        if sh_env is None:
+            c.shield_shadow_jsonl = Path.home() / ".local/state/functional-sr/shield_shadow.jsonl"
+        elif sh_env.strip():
+            c.shield_shadow_jsonl = Path(sh_env).expanduser()
+        else:
+            c.shield_shadow_jsonl = None
+        if env.get("FUNCTIONAL_SR_SHIELD_TRACE_DIR", "").strip():
+            c.shield_trace_dir = Path(env["FUNCTIONAL_SR_SHIELD_TRACE_DIR"]).expanduser()
+        if env.get("FUNCTIONAL_SR_SHIELD_MODEL_PATH", "").strip():
+            c.shield_model_path = Path(env["FUNCTIONAL_SR_SHIELD_MODEL_PATH"]).expanduser()
+        sh_only = env.get("FUNCTIONAL_SR_SHIELD_SHADOW_ONLY")
+        if sh_only is not None and sh_only.strip() != "":
+            c.shield_shadow_only = sh_only.strip().lower() not in ("0", "false", "no", "off")
+        if env.get("FUNCTIONAL_SR_SHIELD_DEADLINE_MS"):
+            c.shield_deadline_ms = float(env["FUNCTIONAL_SR_SHIELD_DEADLINE_MS"])
+        if env.get("FUNCTIONAL_SR_SHIELD_CONF_THRESH"):
+            c.shield_conf_thresh = float(env["FUNCTIONAL_SR_SHIELD_CONF_THRESH"])
+        if env.get("FUNCTIONAL_SR_SHIELD_TEMP"):
+            c.shield_temp = float(env["FUNCTIONAL_SR_SHIELD_TEMP"])
         sat_on = env.get("FUNCTIONAL_SR_SATURATE_FREE")
         if sat_on is None or sat_on.strip() == "":
             c.saturate_free = True

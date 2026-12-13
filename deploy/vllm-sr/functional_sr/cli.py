@@ -40,6 +40,7 @@ def main(argv=None) -> int:
     p.add_argument("--alias", default=DEFAULT_LOCAL_MODEL)
     p.add_argument("--port", type=int, default=11530)
     sub.add_parser("outcomes", help="summarize recency-decayed execution & verified outcome stats")
+    sub.add_parser("shield-status", help="summarize Loop 1 Known-State Shield shadow telemetry")
     a = ap.parse_args(argv)
     cfg = Config.from_env()
     app = server.App(cfg)
@@ -75,6 +76,8 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "outcomes":
         return emit(app.get_outcomes())
+    if a.cmd == "shield-status":
+        return emit(app.shield_status())
     return 2
 
 
