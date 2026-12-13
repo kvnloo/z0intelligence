@@ -24,7 +24,7 @@ touch "$HEARTBEAT"
 """
 if args:
     files.append(Path(__file__).with_name("experts.py"))
-    if args[0] == "Fisher":
+    if args[0] in ("Fisher", "Quant"):
         files.append(Path(__file__).with_name("fisher.py"))
     if args[0] in ("T1", "T2"):
         files.append(Path(__file__).with_name("adapt.py"))
@@ -50,12 +50,18 @@ if args:
     arm, digest, size, cap = args
     if arm not in (
         "V0",
+        "LockedV0",
+        "LockedI0",
+        "LockedIvar1",
         "I0",
         "Ivar1",
         "Ivar2",
         "Ivar3",
         "Ivar4",
         "Fisher",
+        "Quant",
+        "AA",
+        "Rest",
         "T1",
         "T2",
     ) or not re.fullmatch("[0-9a-f]{64}", digest):
@@ -63,7 +69,7 @@ if args:
     if not 1 <= int(size) <= 64 or not 1 <= int(cap) <= 2048:
         raise ValueError("batch or cap")
     body = body.replace("probe.py >", f"dev.py {arm} {digest} {int(size)} {int(cap)} >")
-    if arm == "V0":
+    if arm in ("V0", "LockedV0"):
         body = body.replace("/opt/slm-venv/bin/python", "/opt/vllm-venv/bin/python")
     body = body.replace(
         "out=/var/lib/w2",

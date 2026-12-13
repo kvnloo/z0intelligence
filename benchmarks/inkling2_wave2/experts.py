@@ -38,5 +38,7 @@ def install(model):
     if len(modules) != 24:
         raise ValueError("expert coverage")
     for m in modules:
+        if hasattr(m, "reference"):
+            continue
         m.reference = m.forward
         m.forward = grouped.__get__(m)

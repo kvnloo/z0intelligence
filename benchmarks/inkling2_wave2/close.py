@@ -36,17 +36,24 @@ def reconcile(path, name):
                 )
                 and op["operationType"] == "insert"
                 and op["status"] == "DONE"
-                and [e["code"] for e in op["error"]["errors"]] == ["QUOTA_EXCEEDED"]
+                and [e["code"] for e in op["error"]["errors"]]
+                in (
+                    ["QUOTA_EXCEEDED"],
+                    ["ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS"],
+                    ["ZONE_RESOURCE_POOL_EXHAUSTED"],
+                )
             ):
-                raise ValueError("not a confirmed quota rejection")
-            for resource in ("instances", "disks"):
-                if compute(resource, "list", f"--filter=name={name}"):
-                    raise ValueError("still present")
+                raise ValueError("not a confirmed capacity rejection")
+            for _ in range(2):
+                for resource in ("instances", "disks"):
+                    if compute(resource, "list", f"--filter=name={name}"):
+                        raise ValueError("still present")
             event = {
                 "ts": dt.datetime.now(dt.UTC).isoformat(),
                 "name": name,
                 "zone": zone,
-                "event": "quota_rejected",
+                "event": "capacity_rejected",
+                "code": op["error"]["errors"][0]["code"],
                 "reserved_usd": -reservation["reserved_usd"],
                 "estimated_usd": 0,
                 "ops": [op["name"]],
@@ -79,7 +86,8 @@ def reconcile(path, name):
             matched[kind] = op
         print(list(matched))
         start = matched["insert"]
-        end = matched["delete"]
+        interrupted = "delete" not in matched
+        end = matched["compute.instances.preempted" if interrupted else "delete"]
         if not start.get("targetId") or start["targetId"] != end["targetId"]:
             raise ValueError("instance identity")
         for _ in range(2):
@@ -97,13 +105,16 @@ def reconcile(path, name):
         )
         event = {
             "ts": dt.datetime.now(dt.UTC).isoformat(),
-            "event": "delete",
+            "event": "preempted" if interrupted else "delete",
             "name": name,
             "zone": zone,
             "rate": reservation["rate"],
             "seconds": duration,
-            "estimated_usd": estimate,
-            "reserved_usd": round(estimate - reservation["reserved_usd"], 4),
+            "span_usd": estimate,
+            "estimated_usd": reservation["reserved_usd"] if interrupted else estimate,
+            "reserved_usd": 0
+            if interrupted
+            else round(estimate - reservation["reserved_usd"], 4),
             "ops": [start["name"], end["name"]],
         }
         print(json.dumps(event), file=ledger)

@@ -1,0 +1,31 @@
+{
+  "panel": "a8daf78a30ced7be2b0dd57dcb0ef059198e5b43e8dd833820936acc9276118d",
+  "arms": {
+    "LockedV0": 24,
+    "LockedI0": 24,
+    "LockedIvar1": 24
+  },
+  "counts": {
+    "aime2026": 30,
+    "lcb_test6": 175,
+    "gpqa": 198
+  },
+  "sampling": "greedy one per ID. AIME 1024, otherwise 256. Grouped Inkling BF16. Varloop one pass speed control.",
+  "router": "Voltron then official Mini for all coding, or AIME missing boxed answer. Voltron for GPQA and repeated IFEval guard.",
+  "primary": "cascade vs V0 micro paired accuracy, exact two-sided sign p < .05 positive, guard drop <= .01; no incomplete promotion. Sum full decode batches, not online latency.",
+  "manifests": {
+    "V0": "bb18b0ee16e0bb856f2050051f49403fdc526c6f5ef628b5392b4b6588d21162",
+    "I0": "dc134fe2837a76e21e175246874b2391430436c1bc21b616bf24871b75f665b4",
+    "Ivar1": "d30c00719f2b7e4ad7aaea824acbc2bbef755a5ad8ecc534de996e34b811b9d3"
+  },
+  "sources": {
+    "dev.py": "745d003d002bd2d80f63de9a8b449827fac8998349e70322dd2db2b095695fb4",
+    "experts.py": "0d3c6d39caec71cc6d7f051e128a49b3c4a815039f42f1f40dead15de13d4058",
+    "grade.py": "75ba530e5541a09e6111c2bae0b8288413b5e5355a52819eece3097beff7b342",
+    "wasi_grade.py": "050e5dae6c04955ab5876f35b085f2852a0e1a364676cd16ace30136fa81352a",
+    "sealed.py": "0a460f5adcc904860c7fbe0a2c41983a6eaa15e3c23f8cf33200bf734054081a",
+    "package.py": "24070f89b0c1f7a94675983fec32f45f8a4b5303ea1b19302f30efbdbea08cc4",
+    "../../src/z0int/training/workers/inkling2_worker.py": "93b6ca65d29ffa82af1a3cc79d8b8f158f3dc44084c53d8a04700961ab91784c"
+  },
+  "scorer": "04a1c8517c910d1b91824fdc7831734db59fc985850d0ef8ccbc460aef2995be"
+}

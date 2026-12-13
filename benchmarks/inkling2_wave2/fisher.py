@@ -28,7 +28,7 @@ def policies(cost):
     }
 
 
-def measure(model, tok, rows, pulse):
+def projections(model, grad):
     model.requires_grad_(False)
     weights = []
     for name, mod in model.named_modules():
@@ -41,10 +41,24 @@ def measure(model, tok, rows, pulse):
         ):
             i = 24 if name == "lm_head" else int(match[1])
             weights.append(
-                (i, mod.weight.requires_grad_(True), mod.weight.detach().cpu().clone())
+                (i, mod.weight.requires_grad_(grad), mod.weight.detach().cpu().clone())
             )
     if [sum(i == j for i, _, _ in weights) for j in range(25)] != [5] * 24 + [1]:
         raise ValueError("projection coverage")
+    return weights
+
+
+def apply_bits(weights, bits):
+    if len(bits) != 25 or not set(bits) <= {4, 6, 8, 16}:
+        raise ValueError("invalid layer bits")
+    with torch.no_grad():
+        for i, w, orig in weights:
+            for dst, src in zip(w.split(2048), orig.split(2048), strict=True):
+                dst.copy_(quant(src.to(w.device), bits[i]))
+
+
+def measure(model, tok, rows, pulse):
+    weights = projections(model, True)
     cost = [{b: 0.0 for b in (4, 6, 8, 16)} for _ in range(25)]
     norms = [0.0] * 25
 
@@ -97,9 +111,7 @@ def measure(model, tok, rows, pulse):
             refs.append(logits(ids).cpu())
             pulse.touch()
         for name, bits in {"aa": [16] * 25, **profiles}.items():
-            for i, w, orig in weights:
-                for dst, src in zip(w.split(2048), orig.split(2048), strict=True):
-                    dst.copy_(quant(src.to(w.device), bits[i]))
+            apply_bits(weights, bits)
             for j, (ids, ref) in enumerate(zip(inputs, refs, strict=True)):
                 actual = logits(ids).cpu()
                 vals = ref.topk(2).values

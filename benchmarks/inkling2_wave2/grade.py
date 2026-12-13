@@ -13,7 +13,7 @@ def read(path):
         return list(map(json.loads, f))
 
 
-def grade(panel, attempts, data, wasi, output):
+def grade(panel, attempts, data, wasi, output, *, sealed=False):
     rows = read(attempts)
     expected = {r["item_id"]: r["bench"] for r in read(panel)}
     if (
@@ -48,8 +48,14 @@ def grade(panel, attempts, data, wasi, output):
                 Path(__file__).parents[1] / "orchestrator_slm/cases_heldout_50.jsonl"
             ):
                 gold[r["id"]] = [r["gold_decision"], *r["acceptable_decisions"]]
-        elif b in ("dev_aime", "dev_lcb", "humaneval", "ifeval", "math500"):
+        elif b in (
+            ("aime2026", "lcb_test6", "gpqa")
+            if sealed
+            else ("dev_aime", "dev_lcb", "humaneval", "ifeval", "math500")
+        ):
             for r in read(data / "refs" / (b + ".jsonl")):
+                if r.get("sample", 0) != 0:
+                    continue
                 gold[r["item_id"]] = r
         else:
             raise ValueError("not a dev panel")

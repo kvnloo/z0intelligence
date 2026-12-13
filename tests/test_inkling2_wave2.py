@@ -10,6 +10,18 @@ import pytest
 from benchmarks.inkling2_wave2 import panels
 
 
+def test_run_once(tmp_path, monkeypatch):
+    from benchmarks.inkling2_wave2 import sealed
+
+    lock = tmp_path / "lock"
+    lock.write_text("registered")
+    monkeypatch.setattr(sealed, "LOCK", lock)
+    sealed.consume(tmp_path, "LockedI0", "first")
+    with pytest.raises(FileExistsError):
+        sealed.consume(tmp_path, "LockedI0", "second")
+    assert (tmp_path / "SEALED_LAUNCHED.LockedI0").read_text().endswith(" first\n")
+
+
 def test_unfenced():
     from benchmarks.inkling2_wave2.extraction import unfenced
 

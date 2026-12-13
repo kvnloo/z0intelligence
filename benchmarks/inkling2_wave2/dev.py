@@ -116,7 +116,9 @@ class Beat(StoppingCriteria):
 
 
 @torch.inference_mode()
-def generate(arm, rows, size, cap, loaded=None):
+def generate(
+    arm, rows, size, cap, loaded=None, *, grouped=False, output="answers.jsonl"
+):
     model, tok = loaded or load(arm)
     for row in rows:
         row["prompt"] = tok.apply_chat_template(
@@ -129,7 +131,11 @@ def generate(arm, rows, size, cap, loaded=None):
         if arm != "V0":
             row["prompt"] += "<|message_model|><|content_text|>"
     rows.sort(key=lambda r: len(tok.encode(r["prompt"], add_special_tokens=False)))
-    if arm != "V0":
+    if grouped:
+        from experts import install
+
+        install(model)
+    elif arm != "V0":
         from experts import install
 
         check = tok(
@@ -186,17 +192,30 @@ def generate(arm, rows, size, cap, loaded=None):
             not in model.generate([smoke], params, use_tqdm=False)[0].outputs[0].text
         ):
             raise ValueError("failed arithmetic smoke")
-    with Path("/var/lib/w2/answers.jsonl").open("x", buffering=1) as file:
-        for i in range(0, len(rows), size):
+
+    def batches():
+        i = 0
+        while i < len(rows):
             group = rows[i : i + size]
+            if grouped:
+                while (
+                    len(group) > 1
+                    and len(group) * len(tok.encode(group[-1]["prompt"])) > 11000
+                ):
+                    group = group[: len(group) // 2]
+            yield i, group
+            i += len(group)
+
+    with (Path("/var/lib/w2") / output).open("x", buffering=1) as file:
+        for i, group in batches():
             if arm == "V0":
                 start = time.monotonic()
                 outputs = model.generate(
                     [r["prompt"] for r in group], params, use_tqdm=False
                 )
                 elapsed = time.monotonic() - start
-                for row, output in zip(group, outputs, strict=True):
-                    result = output.outputs[0]
+                for row, response in zip(group, outputs, strict=True):
+                    result = response.outputs[0]
                     rec = {
                         "arm": arm,
                         "item_id": row["item_id"],
@@ -257,6 +276,26 @@ if __name__ == "__main__":
         from fisher import measure
 
         measure(*load("I0"), rows, pulse)
+    elif arm in ("AA", "Rest"):
+        generate("I0", rows, int(size), int(cap), grouped=True)
+    elif arm == "Quant":
+        from fisher import apply_bits, policies, projections
+
+        loaded = load("I0")
+        weights = projections(loaded[0], False)
+        profiles = policies([{6: 0, 8: 0} for _ in range(24)])
+        profiles["fisher"] = [6] * 7 + [8] * 12 + [6] * 5 + [8]
+        for name, bits in {"bf16": [16] * 25, **profiles, "repeat": [16] * 25}.items():
+            apply_bits(weights, bits)
+            generate(
+                name,
+                rows,
+                int(size),
+                int(cap),
+                loaded,
+                grouped=True,
+                output=name + ".jsonl",
+            )
     elif arm in ("T1", "T2"):
         from guard import assert_training_clean
 
@@ -265,6 +304,22 @@ if __name__ == "__main__":
 
         loaded = load("I0")
         train(*loaded, arm, pulse)
-        generate(arm, rows, int(size), int(cap), loaded)
+        generate(arm, rows, int(size), int(cap), loaded, grouped=True)
+    elif arm.startswith("Locked"):
+        model_arm = arm.removeprefix("Locked")
+        loaded = load(model_arm)
+        for key, limit in [("long", 1024), ("short", 256)]:
+            group = [
+                r for r in rows if (r["bench"].endswith("2026")) == (key == "long")
+            ]
+            generate(
+                model_arm,
+                group,
+                int(size),
+                limit,
+                loaded,
+                grouped=model_arm != "V0",
+                output=key + ".jsonl",
+            )
     else:
         generate(arm, rows, int(size), int(cap))
