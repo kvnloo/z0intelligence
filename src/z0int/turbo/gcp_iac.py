@@ -73,7 +73,8 @@ def render_startup_script(
     """Render deterministic, idempotent VM startup script (GCS fast mirror -> HF fallback + SHA-256 + idle reap)."""
     model = manifest["model"]
     acc_cfg = manifest["gcp"]["accelerators"][accel]
-    env_lines = "\n".join(f"export {k}={v}" for k, v in (acc_cfg.get("vllm_env") or {}).items())
+    env_map = {"VLLM_USE_FLASHINFER_SAMPLER": "0", **(acc_cfg.get("vllm_env") or {})}
+    env_lines = "\n".join(f"export {k}={v}" for k, v in env_map.items())
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 exec > >(tee -a /var/log/voltron_turbo_boot.log) 2>&1
@@ -181,7 +182,8 @@ def build_gcp_plan(
     acc_cfg = gcp["accelerators"][acc]
     proj = project or os.environ.get("VOLTRON_GCP_PROJECT") or gcp["default_project"]
     fam = image_family or gcp["image_family"]
-    zones = (zone,) if zone else tuple(gcp["default_zones"])
+    acc_zones = tuple(acc_cfg.get("zones") or gcp["default_zones"])
+    zones = (zone,) if zone else acc_zones
     chosen_zone = zones[0]
     name = vm_name or f"{VM_PREFIX}{acc}-{time.strftime('%m%d%H%M', time.gmtime())}"
     script = render_startup_script(man, accel=acc, idle_min=idle_min, remote_port=remote_port)

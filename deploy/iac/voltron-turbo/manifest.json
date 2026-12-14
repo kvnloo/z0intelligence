@@ -35,27 +35,46 @@
     "accelerators": {
       "l4": {
         "machine_type": "g2-standard-8",
+        "zones": [
+          "northamerica-northeast2-b",
+          "us-east4-a",
+          "us-east4-c",
+          "us-south1-a",
+          "us-central1-a",
+          "us-west1-b",
+          "europe-west4-a"
+        ],
         "boot_disk_gb": 200,
         "spot_usd_hr": 0.30,
         "max_num_seqs": 256,
         "gpu_mem_util": 0.92,
         "max_model_len": 16384,
-        "vllm_env": {},
+        "vllm_env": {
+          "VLLM_USE_FLASHINFER_SAMPLER": "0"
+        },
         "measured_peak_tok_s": 6392,
         "parity_note": "L4 vbf16 passed 512/512 forced & autonomous (KL=0.000315)"
       },
       "a100": {
         "machine_type": "a2-highgpu-1g",
+        "zones": [
+          "us-central1-a",
+          "us-central1-b",
+          "us-west1-b",
+          "us-east1-b",
+          "us-west4-b"
+        ],
         "boot_disk_gb": 200,
         "spot_usd_hr": 1.25,
         "max_num_seqs": 256,
         "gpu_mem_util": 0.92,
         "max_model_len": 16384,
         "vllm_env": {
-          "VLLM_ATTENTION_BACKEND": "TRITON_ATTN"
+          "VLLM_ATTENTION_BACKEND": "TRITON_ATTN",
+          "VLLM_USE_FLASHINFER_SAMPLER": "0"
         },
         "measured_peak_tok_s": 24105,
-        "parity_note": "A100 TRITON_ATTN (vtriton) & flash passed 512/512 (default FlashAttn missed 1 token on HumanEval/4)"
+        "parity_note": "A100 TRITON_ATTN (vtriton) & flash passed 512/512; VLLM_USE_FLASHINFER_SAMPLER=0 avoids cc1plus JIT on gpu-slm-golden-v2"
       },
       "h200": {
         "machine_type": "a3-ultragpu-1g",
@@ -65,7 +84,8 @@
         "gpu_mem_util": 0.92,
         "max_model_len": 32768,
         "vllm_env": {
-          "VLLM_ATTENTION_BACKEND": "TRITON_ATTN"
+          "VLLM_ATTENTION_BACKEND": "TRITON_ATTN",
+          "VLLM_USE_FLASHINFER_SAMPLER": "0"
         },
         "measured_peak_tok_s": null,
         "parity_note": "High-memory HBM3e burst preset (check zone quota before launch)"
@@ -78,7 +98,8 @@
         "gpu_mem_util": 0.92,
         "max_model_len": 32768,
         "vllm_env": {
-          "VLLM_ATTENTION_BACKEND": "TRITON_ATTN"
+          "VLLM_ATTENTION_BACKEND": "TRITON_ATTN",
+          "VLLM_USE_FLASHINFER_SAMPLER": "0"
         },
         "measured_peak_tok_s": null,
         "parity_note": "8x B200 cluster preset (high spend; requires explicit --yes)"

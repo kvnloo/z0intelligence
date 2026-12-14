@@ -50,7 +50,8 @@ export PATH=/usr/local/bin:\$PATH UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_CACHE_
 LOG=/var/log/voltron_image_build.log
 exec > >(tee -a "\$LOG") 2>&1
 
-echo "[build] installing uv"
+echo "[build] installing build tools (g++) + uv"
+apt-get update && apt-get install -y --no-install-recommends g++ || true
 curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 
 echo "[build] creating /opt/slm-venv (pinned torch==2.9.1 transformers==5.27.1)"

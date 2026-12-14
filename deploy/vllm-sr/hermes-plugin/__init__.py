@@ -327,16 +327,75 @@ def _turbo_cli_module():
 
 
 def setup_turbo_parser(p):
-    import argparse  # noqa: PLC0415
-    p.add_argument("turbo_args", nargs=argparse.REMAINDER,
-                   help="Prompt, `status`, or flags passed straight to z0int.turbo (no semantic router)")
+    # Mirror key z0int.turbo flags directly on the subparser so `hermes turbo --gcp --lanes 16 "..."` works without `--`.
+    p.add_argument("--mode", default=None)
+    p.add_argument("--lanes", "-k", type=int, default=None)
+    p.add_argument("--budget", "-t", type=float, default=None)
+    p.add_argument("--max-tokens", type=int, default=None)
+    p.add_argument("--think-budget", type=int, default=None)
+    p.add_argument("--backend", default=None)
+    p.add_argument("--gcp", action="store_true")
+    p.add_argument("--accel", default=None)
+    p.add_argument("--idle-min", type=int, default=None)
+    p.add_argument("--max-min", type=int, default=None)
+    p.add_argument("--wait-s", type=int, default=None)
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--endpoint", default=None)
+    p.add_argument("--model", default=None)
+    p.add_argument("--model-path", default=None)
+    p.add_argument("--lora", default=None)
+    p.add_argument("--file", "-f", dest="files", action="append", default=[])
+    p.add_argument("--dir", dest="directory", default=None)
+    p.add_argument("--recall", action="store_true")
+    p.add_argument("--check-cmd", default=None)
+    p.add_argument("--tier", dest="privacy_tier", default=None)
+    p.add_argument("--allow-t0-groq", action="store_true")
+    p.add_argument("--ignore-memguard", action="store_true")
+    p.add_argument("--no-synth", action="store_true")
+    p.add_argument("--no-ledger", action="store_true")
+    p.add_argument("--sync-gdrive", default=None)
+    p.add_argument("--show-script", action="store_true")
+    p.add_argument("--json", dest="as_json", action="store_true")
+    p.add_argument("turbo_args", nargs="*",
+                   help="Prompt, `status`, `gcp ...`, or `mirrors` passed to z0int.turbo (no semantic router)")
 
 
-def run_turbo_cli(args) -> int:
+def _reconstruct_turbo_argv(args) -> list[str]:
     rest = list(getattr(args, "turbo_args", None) or [])
     if rest and rest[0] == "--":
         rest = rest[1:]
-    return int(_turbo_cli_module().main(rest))
+    flags: list[str] = []
+    for attr, flag in (
+        ("mode", "--mode"), ("lanes", "--lanes"), ("budget", "--budget"),
+        ("max_tokens", "--max-tokens"), ("think_budget", "--think-budget"),
+        ("backend", "--backend"), ("accel", "--accel"), ("idle_min", "--idle-min"),
+        ("max_min", "--max-min"), ("wait_s", "--wait-s"), ("endpoint", "--endpoint"),
+        ("model", "--model"), ("model_path", "--model-path"), ("lora", "--lora"),
+        ("directory", "--dir"), ("check_cmd", "--check-cmd"),
+        ("privacy_tier", "--tier"), ("sync_gdrive", "--sync-gdrive"),
+    ):
+        val = getattr(args, attr, None)
+        if val is not None:
+            flags.extend([flag, str(val)])
+    for fp in (getattr(args, "files", None) or ()):
+        flags.extend(["--file", str(fp)])
+    for attr, flag in (
+        ("gcp", "--gcp"), ("yes", "--yes"), ("all", "--all"), ("recall", "--recall"),
+        ("allow_t0_groq", "--allow-t0-groq"), ("ignore_memguard", "--ignore-memguard"),
+        ("no_synth", "--no-synth"), ("no_ledger", "--no-ledger"),
+        ("show_script", "--show-script"), ("as_json", "--json"),
+    ):
+        if getattr(args, attr, False):
+            flags.append(flag)
+    # Keep subcommands (`gcp ...`, `mirrors`) first so subcommand parsers see their own flags!
+    if rest and rest[0] in ("gcp", "mirrors"):
+        return rest + flags
+    return flags + rest
+
+
+def run_turbo_cli(args) -> int:
+    return int(_turbo_cli_module().main(_reconstruct_turbo_argv(args)))
 
 
 def slash_turbo(raw_args: str = "", invocation=None) -> str:
