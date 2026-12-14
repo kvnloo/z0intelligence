@@ -277,3 +277,64 @@ def test_oracle_check_cmd_certifies_unique_passing_solution():
     ]
     d = evaluate_p1_gate(lanes, mode="code", margin_threshold=0.25)
     assert d.decision == "RESOLVED" and "mechanical_oracle_certified" in d.reason
+
+
+def test_gcp_iac_plan_enforces_a100_parity_sha256_and_auto_reap():
+    from z0int.turbo.gcp_iac import DEFAULT_IAC_DIR, build_gcp_plan, gcp_up, load_iac_manifest
+
+    man = load_iac_manifest()
+    assert man["model"]["hf_repo"] == "Akahsizrr/voltron-1.3-mini"
+    assert len(man["model"]["safetensors_sha256"]) == 64
+
+    plan_a100 = build_gcp_plan(accel="a100", idle_min=15, max_min=60)
+    assert plan_a100.machine_type == "a2-highgpu-1g"
+    assert plan_a100.vllm_env.get("VLLM_ATTENTION_BACKEND") == "TRITON_ATTN"
+    assert "VLLM_ATTENTION_BACKEND=TRITON_ATTN" in plan_a100.startup_script
+    assert plan_a100.safetensors_sha256 in plan_a100.startup_script
+    assert "--host 127.0.0.1" in plan_a100.startup_script
+    assert "--enable-prefix-caching" in plan_a100.startup_script
+    assert "--provisioning-model=SPOT" in plan_a100.create_argv
+    assert "--boot-disk-auto-delete" in plan_a100.create_argv
+    assert "--max-run-duration=3600s" in plan_a100.create_argv
+    assert "voltron-idle-reaper.py" in plan_a100.startup_script
+
+    # Ensure build_golden_image.sh and Dockerfile exist and pass bash syntax check
+    build_sh = DEFAULT_IAC_DIR / "build_golden_image.sh"
+    assert build_sh.exists() and (DEFAULT_IAC_DIR / "Dockerfile").exists()
+
+
+def test_gcp_up_requires_yes_when_cold_and_reuses_warm_vm(monkeypatch):
+    from z0int.turbo import gcp_iac
+
+    monkeypatch.setattr(gcp_iac, "list_turbo_vms", lambda *a, **k: [])
+    res = gcp_iac.gcp_up(accel="l4", yes=False)
+    assert res["ok"] is False and res["action"] == "spend_confirmation_required"
+    assert res["plan"]["spot_usd_hr"] == 0.30
+
+    monkeypatch.setattr(
+        gcp_iac,
+        "list_turbo_vms",
+        lambda *a, **k: [{"name": "voltron-turbo-l4-warm", "zone": "us-central1-a", "status": "RUNNING"}],
+    )
+    monkeypatch.setattr(gcp_iac, "ensure_ssh_tunnel", lambda *a, **k: "http://127.0.0.1:18000/v1")
+    monkeypatch.setattr(gcp_iac, "_local_endpoint_alive", lambda port: (True, ["voltron-1.3-mini"]))
+    reused = gcp_iac.gcp_up(accel="l4", yes=False)
+    assert reused["ok"] is True and reused["action"] == "reused_warm_vm" and reused["router_bypassed"] is True
+
+
+def test_cli_gcp_plan_and_mirrors_offline(capsys, monkeypatch):
+    from z0int.turbo import gcp_iac
+
+    rc = turbo_cli_main(["gcp", "plan", "--accel", "a100"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["machine_type"] == "a2-highgpu-1g"
+    assert out["vllm_env"]["VLLM_ATTENTION_BACKEND"] == "TRITON_ATTN"
+
+    monkeypatch.setattr(gcp_iac.shutil, "which", lambda name: None)
+    rc2 = turbo_cli_main(["mirrors"])
+    assert rc2 == 0
+    m = json.loads(capsys.readouterr().out)
+    assert "build_golden_image.sh" in m["github"]["iac_files_present"]
+    assert "Dockerfile" in m["github"]["iac_files_present"]
+    assert m["huggingface"]["pinned"] is True

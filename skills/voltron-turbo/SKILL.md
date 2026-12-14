@@ -22,6 +22,15 @@ python3 -m z0int.turbo --budget 60 --dir . -f README.md "Compare options and ris
 # Point directly at a warm GCP A100 / H200 / B200 / TPU v6e OpenAI-compatible server
 VOLTRON_TURBO_ENDPOINT=http://<host>:8000/v1 python3 -m z0int.turbo --lanes 32 --budget 60 "..."
 
+# Declarative GCP GPU IaC (reuses warm VM in <1s; Spot + auto-idle-reap + SSH tunnel)
+python3 -m z0int.turbo gcp plan --accel l4
+python3 -m z0int.turbo gcp up --accel a100 --yes
+python3 -m z0int.turbo --gcp --lanes 32 --budget 60 "..."
+python3 -m z0int.turbo gcp down --all
+
+# Audit/sync reproducible artifacts across GitHub, HuggingFace, GCS, and Google Drive (rclone)
+python3 -m z0int.turbo mirrors
+
 # Verifiable code/math best-of-K with mechanical oracle + P1 vote-margin escalation
 python3 -m z0int.turbo --mode code --lanes 16 --check-cmd "python3 {candidate}" "Write ..."
 
