@@ -75,4 +75,29 @@ if __name__ == "__main__":
         path = root / f"{filename}.json"
         if path.exists():
             result[filename] = json.loads(path.read_bytes())
+    events = read(root / "spend_wave2.jsonl")
+    last = {r["name"]: r["event"] for r in events if r.get("name")}
+    if set(last.values()) - {
+        "delete",
+        "preempted",
+        "quota_rejected",
+        "capacity_rejected",
+    }:
+        raise ValueError("pending cloud receipts")
+    result["estimated_usd"] = {
+        "new": round(sum(r.get("estimated_usd", 0) for r in events), 4),
+        "including_carry": round(sum(r.get("reserved_usd", 0) for r in events), 4),
+    }
+    result["carry_usd"] = events[0]["reserved_usd"]
+    result["receipts"] = {
+        p.name: sha(p)
+        for p in [
+            root / "spend_wave2.jsonl",
+            root / "train_admission.json",
+            *sorted(root.glob("Locked*.raw.jsonl")),
+        ]
+    }
+    result["checkpoints"] = {
+        p.parent.name: sha(p) for p in sorted(root.glob("z0tq-w2-eval-t*-*/weights.pt"))
+    }
     print(json.dumps(result, allow_nan=False, indent=2))

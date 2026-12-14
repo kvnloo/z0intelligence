@@ -1,5 +1,6 @@
 """Budget a single local reduction of frozen predictions, not another model call."""
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -66,6 +67,8 @@ class Replay:
     metric = "accuracy"
 
     def __init__(self, root, data):
+        self.control = b"V0"
+        self.candidate = LOCK.read_bytes()
         self.root = root
         self.data = data
         self.spec = json.loads(LOCK.read_bytes())
@@ -129,7 +132,15 @@ def certify(adapter, work, ids):
     plan = o.SplitPlan("tier_b", o.EvalSplit.CERT, (manifest,))
     panel = o.CertPanel("wave2", plan.manifest_digest, 1)
     cuts = o.CutList(
-        [o.Rule("freeze", "flag", "drift", "unregistered candidate", sha(LOCK))]
+        [
+            o.Rule(
+                "freeze",
+                "flag",
+                "drift",
+                "unregistered candidate",
+                hashlib.sha256(adapter.candidate).hexdigest(),
+            )
+        ]
     )
     constraints = [
         o.floor("positive", "gain", 1e-9),
@@ -138,8 +149,8 @@ def certify(adapter, work, ids):
     ]
     with o.OctaveEngine(adapter, work, cutlist=cuts, constraints=constraints) as engine:
         if not engine.started:
-            engine.start(b"V0")
-        return engine.certify(LOCK.read_bytes(), panel, plan)
+            engine.start(adapter.control)
+        return engine.certify(adapter.candidate, panel, plan)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,15 @@ import pytest
 from benchmarks.inkling2_wave2 import panels
 
 
+def test_frozen_sources():
+    from benchmarks.inkling2_wave2.sealed import LOCK, sha
+
+    assert sha(LOCK) == LOCK.with_suffix(".sha256").read_text().strip()
+    spec = json.loads(LOCK.read_bytes())
+    for path, digest in spec["sources"].items():
+        assert sha(LOCK.parent / path) == digest, path
+
+
 def test_run_once(tmp_path, monkeypatch):
     from benchmarks.inkling2_wave2 import sealed
 
