@@ -26,6 +26,8 @@ def launch(root, name, zone, arm, panel, batch, cap):
 
         verify(root, name, arm, panel, batch, cap)
     elif panel not in {
+        "db3605b43a452fb60ac8c96b56c9156bb38f69d17d5fcd3a3bf9fa1ac7357718",
+        "2a3130b42eb5d53fa00df384afe909e30f4a287925e526ac2a31c9ba39b9fbb8",
         "2dc001c3cc4a217993ce9754dcec165dd7096d903984540a65ac9426fb9128e3",
         "8ec3ccdd934d269d137b1d51efe8df3db88c3e23a70a19d5321975c122e0c4e3",
         "4462e510a4b63fa4bb15a942d6c6af73aca59da1ca3ca638320c00d2c540eaa5",
