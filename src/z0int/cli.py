@@ -281,6 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--json", action="store_true", dest="as_json", help="Machine-readable JSON output")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("train", help="Training registry, queue and receipts")
 
     def _json_flag(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--json", action="store_true", dest="as_json", help="Machine-readable JSON output")
@@ -915,6 +916,9 @@ def _cmd_task(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["train"]:
+        from .training.cli import main as train_main
+        return train_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     as_json = bool(getattr(args, "as_json", False))
