@@ -240,6 +240,8 @@ def pool_for(route: security.Route, reg: Registry, cls: security.Classification)
     k = route.kind
     if k == "local":
         return reg.of_kind("local")
+    if k == "voltron":
+        return [e for e in reg.of_kind("local") if e.provider == "voltron-local" or "voltron" in e.model.lower()]
     if k == "private":
         return reg.of_kind("paid")
     if k in ("free-private", "free", "turbo"):
