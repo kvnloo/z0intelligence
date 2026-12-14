@@ -155,3 +155,11 @@ def test_register_wires_turbo_without_semantic_router():
     status_out = json.loads(sr.slash_turbo("status"))
     assert status_out["semantic_router_used"] is False
     assert status_out["vllm_sr_bypassed"] is True
+
+    import argparse
+    p = argparse.ArgumentParser()
+    sr.setup_turbo_parser(p)
+    ns1 = p.parse_args(["--gcp", "--lanes", "16", "hello"])
+    assert sr._reconstruct_turbo_argv(ns1) == ["--lanes", "16", "--gcp", "hello"]
+    ns2 = p.parse_args(["gcp", "plan", "--accel", "a100"])
+    assert sr._reconstruct_turbo_argv(ns2) == ["gcp", "plan", "--accel", "a100"]

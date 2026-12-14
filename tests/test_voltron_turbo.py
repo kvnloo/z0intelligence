@@ -289,7 +289,13 @@ def test_gcp_iac_plan_enforces_a100_parity_sha256_and_auto_reap():
     plan_a100 = build_gcp_plan(accel="a100", idle_min=15, max_min=60)
     assert plan_a100.machine_type == "a2-highgpu-1g"
     assert plan_a100.vllm_env.get("VLLM_ATTENTION_BACKEND") == "TRITON_ATTN"
+    assert plan_a100.vllm_env.get("VLLM_USE_FLASHINFER_SAMPLER") == "0"
     assert "VLLM_ATTENTION_BACKEND=TRITON_ATTN" in plan_a100.startup_script
+    assert "VLLM_USE_FLASHINFER_SAMPLER=0" in plan_a100.startup_script
+    plan_l4 = build_gcp_plan(accel="l4")
+    assert "northamerica-northeast2-b" in plan_l4.zones_tried
+    assert "us-west4-b" not in plan_l4.zones_tried
+    assert "VLLM_USE_FLASHINFER_SAMPLER=0" in plan_l4.startup_script
     assert plan_a100.safetensors_sha256 in plan_a100.startup_script
     assert "--host 127.0.0.1" in plan_a100.startup_script
     assert "--enable-prefix-caching" in plan_a100.startup_script

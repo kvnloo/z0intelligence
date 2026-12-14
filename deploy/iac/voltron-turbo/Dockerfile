@@ -9,9 +9,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VOLTRON_HF_REV=e764b6c240fceba808c7e6226441f7cc52b5c047 \
     VOLTRON_SAFETENSORS_SHA256=a2d761d0e205f9914100973b7318428be98768faba7fc85db25901560005f63b \
     VOLTRON_MODEL_DIR=/models/voltron-1.3-mini \
-    VLLM_ATTENTION_BACKEND=TRITON_ATTN
+    VLLM_ATTENTION_BACKEND=TRITON_ATTN \
+    VLLM_USE_FLASHINFER_SAMPLER=0
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git && \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git g++ && \
     rm -rf /var/lib/apt/lists/* && \
     curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh && \
     uv venv /opt/vllm-venv --python 3.11 && \
