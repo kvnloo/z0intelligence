@@ -318,7 +318,53 @@ def slash(raw_args: str = "", invocation=None) -> str:
     return json.dumps(status(), indent=1)
 
 
+def _turbo_cli_module():
+    src_dir = str(HERE.parents[2] / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    from z0int.turbo import cli as turbo_cli  # noqa: PLC0415
+    return turbo_cli
+
+
+def setup_turbo_parser(p):
+    import argparse  # noqa: PLC0415
+    p.add_argument("turbo_args", nargs=argparse.REMAINDER,
+                   help="Prompt, `status`, or flags passed straight to z0int.turbo (no semantic router)")
+
+
+def run_turbo_cli(args) -> int:
+    rest = list(getattr(args, "turbo_args", None) or [])
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    return int(_turbo_cli_module().main(rest))
+
+
+def slash_turbo(raw_args: str = "", invocation=None) -> str:
+    import io  # noqa: PLC0415
+    import shlex  # noqa: PLC0415
+    from contextlib import redirect_stderr, redirect_stdout  # noqa: PLC0415
+
+    text = raw_args.strip()
+    if not text or text.lower() in ("status", "--status"):
+        argv = ["status"]
+    else:
+        try:
+            argv = shlex.split(text)
+        except ValueError:
+            argv = [text]
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = int(_turbo_cli_module().main(argv))
+    body = out.getvalue().strip() or err.getvalue().strip()
+    return body if rc == 0 else f"(turbo rc={rc}) {body}"
+
+
 def register(ctx):
     ctx.register_cli_command(name="sr", help="Free semantic router: status, onboarding tiers, bench, lanes",
                              setup_fn=setup_parser, handler_fn=run)
     ctx.register_command("sr", handler=slash, description="Free router status and key tiers", args_hint="[status|tiers|providers]")
+    ctx.register_cli_command(name="turbo", help="Direct Voltron Turbo Swarm (60s GPU/TPU/MLX, zero semantic router)",
+                             setup_fn=setup_turbo_parser, handler_fn=run_turbo_cli)
+    ctx.register_command("turbo", handler=slash_turbo,
+                         description="Direct Voltron Turbo Swarm on GPU/TPU/MLX (zero semantic router)",
+                         args_hint="[status|<prompt>] [--lanes K] [--budget 60] [--mode research|code|math]")
