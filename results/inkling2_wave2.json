@@ -4698,13 +4698,436 @@
       "verdict": "FAIL"
     }
   },
+  "batch_control": {
+    "sha256": "1062c2ac5436c938b40c39eef6926958cae0ed8d53d1b9cb27f55b3f326e652a",
+    "original_vs_repeat": {
+      "core": {
+        "matrix": {
+          "11": 37,
+          "10": 3,
+          "01": 4,
+          "00": 136
+        },
+        "V0_batch_share_s": 1502.4818242345414,
+        "paired": {
+          "n": 180,
+          "ctrl_acc": 0.2222222222222222,
+          "forced_acc": 0.22777777777777777,
+          "forced_only": 4,
+          "control_only": 3,
+          "delta_pp": 0.5555555555555556,
+          "paired_se_pp": 1.4733768588627596,
+          "boot95_pp": [
+            -2.2222222222222223,
+            3.3333333333333335
+          ],
+          "boot_lower_one_sided95_pp": -1.6666666666666667,
+          "mcnemar_one_sided_p_forced_better": 0.5,
+          "mcnemar_two_sided_p": 1.0
+        },
+        "routes": {
+          "always": {
+            "escalations": 180,
+            "correct": 41,
+            "additional_batch_share_s": 1389.3442729748892
+          },
+          "truncated": {
+            "escalations": 130,
+            "correct": 44,
+            "additional_batch_share_s": 1032.7730222665002
+          },
+          "format": {
+            "escalations": 130,
+            "correct": 44,
+            "additional_batch_share_s": 1032.7730222665002
+          },
+          "math": {
+            "escalations": 60,
+            "correct": 40,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "coding": {
+            "escalations": 120,
+            "correct": 41,
+            "additional_batch_share_s": 1102.2864213549606
+          }
+        }
+      },
+      "dev_aime": {
+        "matrix": {
+          "11": 0,
+          "10": 0,
+          "01": 0,
+          "00": 60
+        },
+        "V0_batch_share_s": 329.7936994162083,
+        "paired": {
+          "n": 60,
+          "ctrl_acc": 0.0,
+          "forced_acc": 0.0,
+          "forced_only": 0,
+          "control_only": 0,
+          "delta_pp": 0.0,
+          "paired_se_pp": 0.0,
+          "boot95_pp": [
+            0.0,
+            0.0
+          ],
+          "boot_lower_one_sided95_pp": 0.0,
+          "mcnemar_one_sided_p_forced_better": 1.0,
+          "mcnemar_two_sided_p": 1.0
+        },
+        "routes": {
+          "always": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "truncated": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "format": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "math": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "coding": {
+            "escalations": 0,
+            "correct": 0,
+            "additional_batch_share_s": 0
+          }
+        }
+      },
+      "dev_lcb": {
+        "matrix": {
+          "11": 37,
+          "10": 3,
+          "01": 4,
+          "00": 76
+        },
+        "V0_batch_share_s": 1172.6881248183329,
+        "paired": {
+          "n": 120,
+          "ctrl_acc": 0.3333333333333333,
+          "forced_acc": 0.3416666666666667,
+          "forced_only": 4,
+          "control_only": 3,
+          "delta_pp": 0.8333333333333334,
+          "paired_se_pp": 2.2127189420966578,
+          "boot95_pp": [
+            -3.3333333333333335,
+            5.0
+          ],
+          "boot_lower_one_sided95_pp": -2.5,
+          "mcnemar_one_sided_p_forced_better": 0.5,
+          "mcnemar_two_sided_p": 1.0
+        },
+        "routes": {
+          "always": {
+            "escalations": 120,
+            "correct": 41,
+            "additional_batch_share_s": 1102.2864213549606
+          },
+          "truncated": {
+            "escalations": 70,
+            "correct": 44,
+            "additional_batch_share_s": 745.7151706465716
+          },
+          "format": {
+            "escalations": 70,
+            "correct": 44,
+            "additional_batch_share_s": 745.7151706465716
+          },
+          "math": {
+            "escalations": 0,
+            "correct": 40,
+            "additional_batch_share_s": 0
+          },
+          "coding": {
+            "escalations": 120,
+            "correct": 41,
+            "additional_batch_share_s": 1102.2864213549606
+          }
+        }
+      },
+      "ifeval": {
+        "matrix": {
+          "11": 322,
+          "10": 27,
+          "01": 22,
+          "00": 170
+        },
+        "V0_batch_share_s": 5248.8393918635,
+        "paired": {
+          "n": 541,
+          "ctrl_acc": 0.6451016635859519,
+          "forced_acc": 0.6358595194085028,
+          "forced_only": 22,
+          "control_only": 27,
+          "delta_pp": -0.9242144177449169,
+          "paired_se_pp": 1.2944868546462518,
+          "boot95_pp": [
+            -3.512014787430684,
+            1.6635859519408502
+          ],
+          "boot_lower_one_sided95_pp": -2.957486136783734,
+          "mcnemar_one_sided_p_forced_better": 0.8041985447262547,
+          "mcnemar_two_sided_p": 0.5681724128491652
+        },
+        "routes": {
+          "always": {
+            "escalations": 541,
+            "correct": 344,
+            "additional_batch_share_s": 1601.976916966111
+          },
+          "truncated": {
+            "escalations": 187,
+            "correct": 344,
+            "additional_batch_share_s": 554.44515889025
+          },
+          "format": {
+            "escalations": 0,
+            "correct": 349,
+            "additional_batch_share_s": 0
+          },
+          "math": {
+            "escalations": 0,
+            "correct": 349,
+            "additional_batch_share_s": 0
+          },
+          "coding": {
+            "escalations": 0,
+            "correct": 349,
+            "additional_batch_share_s": 0
+          }
+        }
+      }
+    },
+    "repeat_vs_code_only_T1": {
+      "core": {
+        "matrix": {
+          "11": 39,
+          "10": 2,
+          "01": 3,
+          "00": 136
+        },
+        "V0_batch_share_s": 1389.3442729748892,
+        "paired": {
+          "n": 180,
+          "ctrl_acc": 0.22777777777777777,
+          "forced_acc": 0.23333333333333334,
+          "forced_only": 3,
+          "control_only": 2,
+          "delta_pp": 0.5555555555555556,
+          "paired_se_pp": 1.2450328927078227,
+          "boot95_pp": [
+            -1.6666666666666667,
+            2.7777777777777777
+          ],
+          "boot_lower_one_sided95_pp": -1.6666666666666667,
+          "mcnemar_one_sided_p_forced_better": 0.5,
+          "mcnemar_two_sided_p": 1.0
+        },
+        "routes": {
+          "always": {
+            "escalations": 180,
+            "correct": 42,
+            "additional_batch_share_s": 1496.4855792171827
+          },
+          "truncated": {
+            "escalations": 128,
+            "correct": 42,
+            "additional_batch_share_s": 1083.2235159113097
+          },
+          "format": {
+            "escalations": 128,
+            "correct": 42,
+            "additional_batch_share_s": 1083.2235159113097
+          },
+          "math": {
+            "escalations": 60,
+            "correct": 41,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "coding": {
+            "escalations": 120,
+            "correct": 42,
+            "additional_batch_share_s": 1209.427727597254
+          }
+        }
+      },
+      "dev_aime": {
+        "matrix": {
+          "11": 0,
+          "10": 0,
+          "01": 0,
+          "00": 60
+        },
+        "V0_batch_share_s": 287.05785161992867,
+        "paired": {
+          "n": 60,
+          "ctrl_acc": 0.0,
+          "forced_acc": 0.0,
+          "forced_only": 0,
+          "control_only": 0,
+          "delta_pp": 0.0,
+          "paired_se_pp": 0.0,
+          "boot95_pp": [
+            0.0,
+            0.0
+          ],
+          "boot_lower_one_sided95_pp": 0.0,
+          "mcnemar_one_sided_p_forced_better": 1.0,
+          "mcnemar_two_sided_p": 1.0
+        },
+        "routes": {
+          "always": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "truncated": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "format": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "math": {
+            "escalations": 60,
+            "correct": 0,
+            "additional_batch_share_s": 287.05785161992867
+          },
+          "coding": {
+            "escalations": 0,
+            "correct": 0,
+            "additional_batch_share_s": 0
+          }
+        }
+      },
+      "dev_lcb": {
+        "matrix": {
+          "11": 39,
+          "10": 2,
+          "01": 3,
+          "00": 76
+        },
+        "V0_batch_share_s": 1102.2864213549606,
+        "paired": {
+          "n": 120,
+          "ctrl_acc": 0.3416666666666667,
+          "forced_acc": 0.35,
+          "forced_only": 3,
+          "control_only": 2,
+          "delta_pp": 0.8333333333333334,
+          "paired_se_pp": 1.8696429853380343,
+          "boot95_pp": [
+            -2.5,
+            4.166666666666666
+          ],
+          "boot_lower_one_sided95_pp": -2.5,
+          "mcnemar_one_sided_p_forced_better": 0.5,
+          "mcnemar_two_sided_p": 1.0
+        },
+        "routes": {
+          "always": {
+            "escalations": 120,
+            "correct": 42,
+            "additional_batch_share_s": 1209.427727597254
+          },
+          "truncated": {
+            "escalations": 68,
+            "correct": 42,
+            "additional_batch_share_s": 796.1656642913812
+          },
+          "format": {
+            "escalations": 68,
+            "correct": 42,
+            "additional_batch_share_s": 796.1656642913812
+          },
+          "math": {
+            "escalations": 0,
+            "correct": 41,
+            "additional_batch_share_s": 0
+          },
+          "coding": {
+            "escalations": 120,
+            "correct": 42,
+            "additional_batch_share_s": 1209.427727597254
+          }
+        }
+      },
+      "ifeval": {
+        "matrix": {
+          "11": 344,
+          "10": 0,
+          "01": 0,
+          "00": 197
+        },
+        "V0_batch_share_s": 1601.976916966111,
+        "paired": {
+          "n": 541,
+          "ctrl_acc": 0.6358595194085028,
+          "forced_acc": 0.6358595194085028,
+          "forced_only": 0,
+          "control_only": 0,
+          "delta_pp": 0.0,
+          "paired_se_pp": 0.0,
+          "boot95_pp": [
+            0.0,
+            0.0
+          ],
+          "boot_lower_one_sided95_pp": 0.0,
+          "mcnemar_one_sided_p_forced_better": 1.0,
+          "mcnemar_two_sided_p": 1.0
+        },
+        "routes": {
+          "always": {
+            "escalations": 541,
+            "correct": 344,
+            "additional_batch_share_s": 1601.976916966111
+          },
+          "truncated": {
+            "escalations": 205,
+            "correct": 344,
+            "additional_batch_share_s": 607.5869157446945
+          },
+          "format": {
+            "escalations": 0,
+            "correct": 344,
+            "additional_batch_share_s": 0
+          },
+          "math": {
+            "escalations": 0,
+            "correct": 344,
+            "additional_batch_share_s": 0
+          },
+          "coding": {
+            "escalations": 0,
+            "correct": 344,
+            "additional_batch_share_s": 0
+          }
+        }
+      }
+    }
+  },
   "estimated_usd": {
-    "new": 45.7796,
-    "including_carry": 53.5796
+    "new": 48.1666,
+    "including_carry": 55.9666
   },
   "carry_usd": 7.8,
   "receipts": {
-    "spend_wave2.jsonl": "017230f429e103d2520c8f0f3eaadbd8e34751b27acafe73805081470e897434",
+    "spend_wave2.jsonl": "5d3cd556d353c7dd556f7d5574a45e99ee5d493d370e45d81ebd25b7edf18f57",
     "train_admission.json": "f7300325fe840f3b62caf02029ef2a38e75a480a07a69367c0571cc4bd516c1c",
     "LockedI0.raw.jsonl": "3bd4d1cf065eddb9ddd20088a825d647208344647bdc9dc0c72a650897b2ea58",
     "LockedIvar1.raw.jsonl": "20b7a5a37d2f5fdb89920ba258776798142ea994d6dcb44966bfa65aa612bac2",

@@ -75,6 +75,23 @@ if __name__ == "__main__":
         path = root / f"{filename}.json"
         if path.exists():
             result[filename] = json.loads(path.read_bytes())
+    if (root / "AA.final.jsonl").exists():
+        from compare import paired
+
+        sys.path.insert(0, str(Path(sys.argv[2]) / "harness"))
+        original = load(root / "I0core.final.jsonl") | load(root / "Rest.final.jsonl")
+        repeat = load(root / "AA.final.jsonl")
+        trained = load(root / "T1.final.jsonl")
+        if len(repeat) != 721 or repeat.keys() != trained.keys():
+            raise ValueError("incomplete A/A")
+        routed = {
+            k: trained[k] if r["bench"] == "dev_lcb" else r for k, r in repeat.items()
+        }
+        result["batch_control"] = {
+            "sha256": sha(root / "AA.final.jsonl"),
+            "original_vs_repeat": paired(original, repeat),
+            "repeat_vs_code_only_T1": paired(repeat, routed),
+        }
     events = read(root / "spend_wave2.jsonl")
     last = {r["name"]: r["event"] for r in events if r.get("name")}
     if set(last.values()) - {
