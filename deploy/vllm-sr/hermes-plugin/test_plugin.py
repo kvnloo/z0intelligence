@@ -138,3 +138,20 @@ def test_status_reports_nous_login_state_only(monkeypatch):
     monkeypatch.setattr(sr.free_pool().sp, "nous_oauth_state", lambda *a, **k: ("valid", "agent-key-that-must-not-leak"))
     s = sr.status()
     assert s["nous_oauth"] == "valid" and "agent-key-that-must-not-leak" not in json.dumps(s)
+
+
+def test_register_wires_turbo_without_semantic_router():
+    cli_cmds, slash_cmds = {}, {}
+
+    class _Ctx:
+        def register_cli_command(self, name, **kw):
+            cli_cmds[name] = kw
+
+        def register_command(self, name, **kw):
+            slash_cmds[name] = kw
+
+    sr.register(_Ctx())
+    assert "turbo" in cli_cmds and "turbo" in slash_cmds
+    status_out = json.loads(sr.slash_turbo("status"))
+    assert status_out["semantic_router_used"] is False
+    assert status_out["vllm_sr_bypassed"] is True

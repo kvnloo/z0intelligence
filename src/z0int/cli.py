@@ -647,6 +647,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("memory", "z0 memory surface: doctor, bench, eval, rules (→ z0int.memory.cli)"),
         ("policy", "Evidence-bound decision policy: ingest, compile, show, explain, changelog"),
         ("synergy", "SynergyBayes local probabilistic skill & North-Star model (→ z0int.synergy.cli)"),
+        ("turbo", "Direct Voltron Turbo Swarm on GPU/TPU/MLX (60s parallel swarm, zero semantic router)"),
     ):
         sp = sub.add_parser(name, help=help_txt)
         sp.add_argument(
@@ -915,6 +916,12 @@ def _cmd_task(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "turbo":
+        from .turbo.cli import main as _turbo_main
+        rest = argv[1:]
+        if rest and rest[0] == "--":
+            rest = rest[1:]
+        return int(_turbo_main(rest))
     parser = build_parser()
     args = parser.parse_args(argv)
     as_json = bool(getattr(args, "as_json", False))
@@ -1187,7 +1194,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(_util_run(rest))
 
     if args.cmd in ("routine", "cascade", "aodl", "repair", "abab", "claude-code", "hermes", "outcomes", "loop",
-                    "memory", "policy", "synergy"):
+                    "memory", "policy", "synergy", "turbo"):
         rest = list(getattr(args, "module_argv", None) or [])
         # argparse REMAINDER keeps a leading "--" when users write: z0int routine -- compile ...
         if rest and rest[0] == "--":
@@ -1217,6 +1224,8 @@ def main(argv: list[str] | None = None) -> int:
             from .policy.cli import main as _mod_main
         elif args.cmd == "synergy":
             from .synergy.cli import main as _mod_main
+        elif args.cmd == "turbo":
+            from .turbo.cli import main as _mod_main
         else:
             from .abab import _main as _mod_main
         return int(_mod_main(rest))
