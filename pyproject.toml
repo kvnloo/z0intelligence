@@ -50,6 +50,7 @@ games = [
 ]
 [tool.setuptools.package-data]
 "z0int.optchat" = ["*.mjs"]
+"z0int.synergy_orchestrator" = ["catalog/*.json"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
