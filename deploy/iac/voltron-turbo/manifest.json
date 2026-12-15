@@ -74,6 +74,23 @@
           "VLLM_USE_FLASHINFER_SAMPLER": "0"
         },
         "measured_peak_tok_s": 24105,
+        "packing_presets": {
+          "2x_mps_apc_multilora": {
+            "receipt": "voltron_a100_packing_microbench",
+            "measured_utc": "2026-12-15",
+            "arm": "C",
+            "replicas": 2,
+            "gpu_memory_utilization": 0.44,
+            "enable_prefix_caching": true,
+            "enable_lora": true,
+            "max_loras": 4,
+            "max_lora_rank": 16,
+            "ports": [18000, 18001],
+            "measured_bulk_tok_s": 10038.7,
+            "measured_interactive_ttft_p50_ms": 29.1,
+            "measured_spot_usd_per_1m_out": 0.0443
+          }
+        },
         "parity_note": "A100 TRITON_ATTN (vtriton) & flash passed 512/512; VLLM_USE_FLASHINFER_SAMPLER=0 avoids cc1plus JIT on gpu-slm-golden-v2"
       },
       "h200": {
