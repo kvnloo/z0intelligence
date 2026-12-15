@@ -20,6 +20,7 @@ from typing import Any
 
 from . import DEFAULT_CACHE_DB
 from .engine import VerifiedEngramCache
+from .exp_registry import DEFAULT_REGISTRY_DB, ExperimentRegistry
 from .lanes import (
     DEFAULT_BASE_URL,
     VoltronHttpClient,
@@ -120,13 +121,31 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["prompt"],
         },
     },
+    {
+        "name": "voltron_exp_registry",
+        "description": "Query or gate against the host-wide Zer0 Experiment Registry & Falsified Graveyard (`action='check'|'audit_active'|'list'`). ALWAYS call `check` before launching any new model eval or training run to prevent duplicates and reuse cached baselines.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["check", "audit_active", "list"], "default": "audit_active"},
+                "model_id": {"type": "string"},
+                "intervention_family": {"type": "string"},
+                "dataset_id": {"type": "string"},
+                "decoding_mode": {"type": "string", "default": "default"},
+                "hardware_tier": {"type": "string", "default": "any"},
+                "new_mechanism_diff": {"type": "string", "default": ""},
+                "status": {"type": "string"},
+            },
+        },
+    },
 ]
 
 
 class VoltronMcpDispatcher:
-    def __init__(self, base_url: str | None = None, cache_db: str | None = None) -> None:
+    def __init__(self, base_url: str | None = None, cache_db: str | None = None, registry_db: str | None = None) -> None:
         self.client = VoltronHttpClient(base_url or os.environ.get("VOLTRON_LOCAL_URL") or DEFAULT_BASE_URL)
         self.cache = VerifiedEngramCache(cache_db or os.environ.get("VOLTRON_CACHE_DB") or DEFAULT_CACHE_DB)
+        self.registry = ExperimentRegistry(registry_db or os.environ.get("Z0_EXP_REGISTRY_DB") or DEFAULT_REGISTRY_DB)
 
     def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "voltron_status":
@@ -186,6 +205,20 @@ class VoltronMcpDispatcher:
                 min_margin=float(args.get("min_margin", 0.25)),
                 min_closed=float(args.get("min_closed", 0.75)),
             )
+        if name == "voltron_exp_registry":
+            act = str(args.get("action") or "audit_active").strip().lower()
+            if act == "check":
+                return self.registry.check_launch(
+                    model_id=str(args["model_id"]),
+                    intervention_family=str(args["intervention_family"]),
+                    dataset_id=str(args["dataset_id"]),
+                    decoding_mode=str(args.get("decoding_mode") or "default"),
+                    hardware_tier=str(args.get("hardware_tier") or "any"),
+                    new_mechanism_diff=str(args.get("new_mechanism_diff") or ""),
+                )
+            if act == "list":
+                return self.registry.list_all(args.get("status"))
+            return self.registry.audit_active()
         raise KeyError(f"unknown tool {name!r}")
 
     def handle_jsonrpc(self, msg: dict[str, Any]) -> dict[str, Any] | None:

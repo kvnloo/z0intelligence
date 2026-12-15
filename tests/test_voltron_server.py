@@ -311,11 +311,50 @@ class TestFastLanesAndVerifiers(unittest.TestCase):
 
 class TestMcpAndFunctionalSrWiring(unittest.TestCase):
     def test_mcp_jsonrpc_handshake_and_p3_call(self) -> None:
-        disp = VoltronMcpDispatcher(cache_db=":memory:")
+        disp = VoltronMcpDispatcher(cache_db=":memory:", registry_db=":memory:")
         init = disp.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})
         self.assertEqual(init["result"]["serverInfo"]["name"], "voltron-fast")  # type: ignore[index]
         listed = disp.handle_jsonrpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         self.assertEqual(len(listed["result"]["tools"]), len(TOOLS))  # type: ignore[index]
+
+        # Experiment Registry dedup & graveyard blocking test
+        disp.registry.register(
+            exp_id="exp_live_1",
+            status="RUNNING",
+            model_id="zaya1.5-8b",
+            intervention_family="calm_close_24k",
+            dataset_id="clean_dev_337",
+        )
+        disp.registry.add_graveyard_rule(
+            rule_id="ban_offpol_sft",
+            model_regex="zaya",
+            intervention_regex="offpolicy_sft|pto_sft",
+            falsified_by_exp_id="zaya_pto_stage1b",
+            witness_summary="Collapsed cond acc -7.4..-13.4 pp and created 11-13 unclosed_think",
+        )
+        dup = disp.call_tool(
+            "voltron_exp_registry",
+            {"action": "check", "model_id": "zaya1.5-8b", "intervention_family": "calm_close_24k", "dataset_id": "clean_dev_337"},
+        )
+        self.assertEqual(dup["verdict"], "BLOCK_DUPLICATE")
+        self.assertEqual(dup["exit_code"], 2)
+        grave = disp.call_tool(
+            "voltron_exp_registry",
+            {"action": "check", "model_id": "zaya1.5-8b", "intervention_family": "pto_sft_v2", "dataset_id": "gpqa_198"},
+        )
+        self.assertEqual(grave["verdict"], "BLOCK_GRAVEYARD")
+        self.assertEqual(grave["exit_code"], 3)
+        allow_diff = disp.call_tool(
+            "voltron_exp_registry",
+            {
+                "action": "check",
+                "model_id": "zaya1.5-8b",
+                "intervention_family": "pto_sft_v2",
+                "dataset_id": "gpqa_198",
+                "new_mechanism_diff": "on-policy KL<=0.01 length-normalized",
+            },
+        )
+        self.assertEqual(allow_diff["verdict"], "ALLOW")
 
         # P3 exact solver works offline with zero HTTP calls
         call = disp.handle_jsonrpc(
