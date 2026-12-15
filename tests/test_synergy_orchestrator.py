@@ -13,6 +13,8 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -27,7 +29,7 @@ from z0int.synergy_orchestrator.oracles import verify  # noqa: E402
 from z0int.synergy_orchestrator.patterns import (  # noqa: E402
     BottomUpP1Cascade, FrontierSolo, HttpOpenAIClient, PlanError, RepoFixture, RepoLocalizeAndRace,
     RunContext, ScriptedClient, SpendRefused, SynergyRouter, Tier0Spec2Exec, TopDownFrontierOffload,
-    MassiveContextVerify, build_fault_packet, parse_plan,
+    MassiveContextVerify, build_fault_packet, parse_plan, resolve_endpoint,
 )
 from z0int.synergy_orchestrator.schema import (  # noqa: E402
     LedgerError, OrchestrationStep, SchemaError, SynergyLedger, SynergyRun, SynergyTask, build_run,
@@ -899,6 +901,106 @@ class Tier15SwarmTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------------------------
+
+class _ConcurrentSim:
+    """Thread-safe simulated client: planner answers instantly, swarm lanes sleep 30 ms each."""
+
+    def __init__(self, good_lanes=()):
+        self.good = set(good_lanes)
+        self.lock = threading.Lock()
+        self.swarm_extras: list[dict] = []
+        self.active = self.peak = 0
+
+    def complete(self, model_id, prompt, *, max_tokens, n=1, temperature=0.0, extra=None):
+        from z0int.synergy_orchestrator.patterns import Completion
+        if model_id != "voltron-a100-swarm":
+            return [Completion("plan: factor", 3, 3, 1.0)]
+        with self.lock:
+            self.swarm_extras.append(dict(extra))
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        time.sleep(0.03)
+        with self.lock:
+            self.active -= 1
+        text = "ANSWER: 42" if extra["lane"] in self.good else "ANSWER: 7"
+        return [Completion(text, 10, 5, 30.0)]
+
+
+class ConcurrentWaveTests(unittest.TestCase):
+    SW = "voltron-a100-swarm"
+
+    def run_pat(self, sim, **kw):
+        c = RunContext(ModelInventory(), sim)
+        return MassiveContextVerify(planner="claude-opus-5-5", swarm=self.SW, **kw).run(task(), c)
+
+    def test_wave_runs_concurrently_and_early_stop_skips_next_wave(self):
+        sim = _ConcurrentSim(good_lanes={2, 3, 6})
+        t0 = time.perf_counter()
+        res = self.run_pat(sim, fanout_k=8, max_concurrency=4)
+        wall = time.perf_counter() - t0
+        self.assertLess(wall, 0.10)  # serial would be >= 0.12 s for 4 lanes alone
+        self.assertEqual(sim.peak, 4)
+        self.assertEqual(len(sim.swarm_extras), 4)  # wave 2 never called or billed
+        d = res.diagnostics
+        self.assertEqual((d["trials"], d["waves"], d["witness_lane"], d["early_stopped"]), (4, 1, 2, True))
+        self.assertTrue(res.run.verified_pass)
+        swarm = [s for s in res.run.steps if s.model_id == self.SW]
+        self.assertEqual([s.verified_ok for s in swarm], [False, False, True, True])
+        metas = [json.loads(s.meta) for s in swarm]
+        self.assertEqual([m["lane"] for m in metas], [0, 1, 2, 3])
+        self.assertEqual([m["endpoint"] for m in metas],
+                         ["http://127.0.0.1:11532/v1", "http://127.0.0.1:11533/v1"] * 2)
+        self.assertTrue(all(m["enable_thinking"] is False and m["wave"] == 0 and m["wave_concurrency"] == 4
+                            for m in metas))
+        self.assertAlmostEqual(d["wave_wall_ms"], 30.0)
+
+    def test_later_wave_runs_when_first_fails_and_partial_last_wave(self):
+        sim = _ConcurrentSim(good_lanes={5})
+        d = self.run_pat(sim, fanout_k=6, max_concurrency=4).diagnostics
+        self.assertEqual((d["waves"], d["trials"], d["witness_lane"], d["early_stopped"]), (2, 6, 5, False))
+        self.assertEqual(sorted(e["wave_concurrency"] for e in sim.swarm_extras), [2, 2, 4, 4, 4, 4])
+
+    def test_all_fail_closed_and_no_early_stop_picks_first_witness(self):
+        res = self.run_pat(_ConcurrentSim(), fanout_k=4, max_concurrency=2)
+        self.assertFalse(res.run.verified_pass)
+        self.assertEqual(res.diagnostics["action"], "abstain")
+        res = self.run_pat(_ConcurrentSim({1, 3}), fanout_k=4, max_concurrency=2, early_stop_on_verified=False)
+        self.assertEqual((res.diagnostics["witness_lane"], res.diagnostics["trials"]), (1, 4))
+
+    def test_validation_and_sequential_default(self):
+        for bad in (0, -1, True, 1.5):
+            with self.assertRaises(ValueError):
+                MassiveContextVerify(planner="claude-opus-5-5", swarm=self.SW, max_concurrency=bad)
+        with self.assertRaises(ValueError):
+            MassiveContextVerify(planner="claude-opus-5-5", swarm=self.SW, max_concurrency=2, enable_thinking=True)
+        self.assertEqual(MassiveContextVerify(planner="claude-opus-5-5", swarm=self.SW).max_concurrency, 1)
+
+    def test_non_mechanical_oracle_abstains_before_any_call(self):
+        sim = _ConcurrentSim({0})
+        c = RunContext(ModelInventory(), sim)
+        res = MassiveContextVerify(planner="claude-opus-5-5", swarm=self.SW, max_concurrency=4).run(
+            task(oracle="llm_judge"), c)
+        self.assertEqual(sim.swarm_extras, [])
+        self.assertFalse(res.run.verified_pass)
+
+    def test_endpoint_round_robin_selector(self):
+        inv = ModelInventory()
+        p = inv.get(self.SW)
+        self.assertEqual(p.backend_url, "http://127.0.0.1:11532/v1")
+        self.assertEqual(p.endpoints, ("http://127.0.0.1:11532/v1", "http://127.0.0.1:11533/v1"))
+        self.assertEqual([resolve_endpoint(p, i)[-8:-3] for i in range(4)], ["11532", "11533", "11532", "11533"])
+        self.assertIsNone(resolve_endpoint(inv.get("voltron-1.3-armc-q4"), 3))
+        cl = HttpOpenAIClient(inv)
+        self.assertEqual(cl.endpoint(self.SW, 1), "http://127.0.0.1:11533/v1/chat/completions")
+        self.assertEqual(cl.endpoint(self.SW), "http://127.0.0.1:11532/v1/chat/completions")  # counter fallback
+        self.assertEqual(cl.endpoint(self.SW), "http://127.0.0.1:11533/v1/chat/completions")
+        self.assertEqual(cl.endpoint("voltron-1.3-armc-q4"), "http://127.0.0.1:11531/v1/chat/completions")
+        # an endpoint not in the profile is ignored, never trusted from extra
+        self.assertEqual(cl.endpoint(self.SW, 0, preferred="http://evil.example/v1"),
+                         "http://127.0.0.1:11532/v1/chat/completions")
+        with self.assertRaises(SpendRefused):
+            cl.endpoint("claude-opus-5-5")
+
 
 class CliTests(unittest.TestCase):
     def test_status(self):

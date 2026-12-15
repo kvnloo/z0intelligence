@@ -38,7 +38,8 @@ BUILTIN_PROFILES: tuple[ModelProfile, ...] = (
                  strong_domains=("math_competition", "code_contest", "extraction", "unit_check"),
                  excluded_domains=PHD_DOMAINS + ("swe_repo_repair", "repo_fix"), requires_oracle=True,
                  pricing_is_estimate=True, max_parallel_lanes=256, packing_mode="2x_mps_apc_multilora",
-                 usd_per_gpu_hour=1.60, supports_multilora=True, supports_prefix_sharing=True),
+                 usd_per_gpu_hour=1.60, supports_multilora=True, supports_prefix_sharing=True,
+                 endpoints=("http://127.0.0.1:11532/v1", "http://127.0.0.1:11533/v1")),
     ModelProfile("zaya1.5-8b-diffusion", 2, "local://zaya1.5-8b-diffusion", 6.0, 0.0, 0.0, 400.0,
                  strong_domains=("code_contest", "repo_fix"), requires_oracle=True),
     ModelProfile("qwen3.8-27b", 2, "local://qwen3.8-27b", 18.0, 0.0, 0.0, 35.0,
@@ -145,6 +146,7 @@ class ModelInventory:
             d = dict(p.__dict__)
             d["strong_domains"] = list(p.strong_domains)
             d["excluded_domains"] = list(p.excluded_domains)
+            d["endpoints"] = list(p.endpoints)
             out.append(d)
         return out
 

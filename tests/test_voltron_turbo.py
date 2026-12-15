@@ -344,3 +344,80 @@ def test_cli_gcp_plan_and_mirrors_offline(capsys, monkeypatch):
     assert "build_golden_image.sh" in m["github"]["iac_files_present"]
     assert "Dockerfile" in m["github"]["iac_files_present"]
     assert m["huggingface"]["pinned"] is True
+
+
+def test_gcp_packing_2x_mps_apc_multilora_startup_and_tunnel():
+    from z0int.turbo.gcp_iac import build_gcp_plan, load_iac_manifest, render_startup_script
+
+    plan = build_gcp_plan(accel="a100", packing_mode="2x_mps_apc_multilora")
+    assert (plan.packing_mode, plan.replicas, plan.enable_lora, plan.remote_ports) == (
+        "2x_mps_apc_multilora", 2, True, (18000, 18001))
+    sc = plan.startup_script
+    assert sc == render_startup_script(
+        load_iac_manifest(), accel="a100", idle_min=plan.idle_min, packing_mode="2x_mps_apc_multilora")
+    assert "export CUDA_MPS_PIPE_DIRECTORY=/tmp/nvidia-mps" in sc
+    assert "export CUDA_MPS_LOG_DIRECTORY=/tmp/nvidia-mps-log" in sc
+    assert "nvidia-cuda-mps-control -d" in sc
+    assert sc.count('vllm serve "$MODEL_DIR"') == 2
+    assert "--port 18000" in sc and "--port 18001" in sc and "--port 8000" not in sc
+    assert sc.count("--gpu-memory-utilization 0.44") == 2
+    assert sc.count("--enable-prefix-caching") == 2
+    assert sc.count("--enable-lora --max-loras 4 --max-lora-rank 16") == 2
+    assert "VLLM_ATTENTION_BACKEND=TRITON_ATTN" in sc and "VLLM_USE_FLASHINFER_SAMPLER=0" in sc
+    assert 'TURBO_PORTS", "18000,18001"' in sc and "for port in PORTS" in sc
+    argv = plan.ssh_tunnel_argv
+    assert "127.0.0.1:18000:127.0.0.1:18000" in argv and "127.0.0.1:18001:127.0.0.1:18001" in argv
+    assert argv.count("-L") == 1 and "-fNL" in argv
+    assert "--host 127.0.0.1" in sc and "0.0.0.0" not in sc
+
+
+def test_gcp_packing_options_and_fail_closed():
+    import pytest
+    from z0int.turbo.gcp_iac import build_gcp_plan
+
+    p = build_gcp_plan(accel="a100", packing_mode="2x_mps_apc_multilora", enable_lora=False, local_port=19000)
+    assert "--enable-lora" not in p.startup_script
+    assert "127.0.0.1:19001:127.0.0.1:18001" in p.ssh_tunnel_argv
+    with pytest.raises(ValueError):
+        build_gcp_plan(accel="l4", packing_mode="2x_mps_apc_multilora")
+    with pytest.raises(ValueError):
+        build_gcp_plan(accel="a100", packing_mode="2x_mps_apc_multilora", replicas=3)
+    with pytest.raises(ValueError):
+        build_gcp_plan(accel="a100", packing_mode="2x_mps_apc_multilora", gpu_memory_utilization=0.9)
+    with pytest.raises(ValueError):
+        build_gcp_plan(accel="a100", packing_mode="bogus")
+
+
+def test_gcp_single_packing_unchanged_and_manifest_preset():
+    from z0int.turbo.gcp_iac import build_gcp_plan, load_iac_manifest
+
+    plan = build_gcp_plan(accel="a100")
+    assert (plan.packing_mode, plan.replicas, plan.enable_lora, plan.remote_ports) == ("single", 1, False, (8000,))
+    sc = plan.startup_script
+    assert sc.count('vllm serve "$MODEL_DIR"') == 1 and "--port 8000" in sc
+    assert "nvidia-cuda-mps" not in sc and "--enable-lora" not in sc and "--gpu-memory-utilization 0.92" in sc
+    assert plan.ssh_tunnel_argv[-2:] == ["-fNL", "127.0.0.1:18000:127.0.0.1:8000"]
+    pre = load_iac_manifest()["gcp"]["accelerators"]["a100"]["packing_presets"]["2x_mps_apc_multilora"]
+    assert (pre["replicas"], pre["gpu_memory_utilization"], pre["ports"], pre["max_loras"], pre["max_lora_rank"]) == (
+        2, 0.44, [18000, 18001], 4, 16)
+    assert pre["measured_bulk_tok_s"] == 10038.7 and pre["measured_spot_usd_per_1m_out"] == 0.0443
+
+
+def test_ensure_ssh_tunnel_multiport(monkeypatch):
+    from z0int.turbo import gcp_iac
+
+    calls = []
+    monkeypatch.setattr(gcp_iac, "_local_endpoint_alive", lambda port: (False, []))
+    monkeypatch.setattr(gcp_iac, "_port_open", lambda port: False)
+    monkeypatch.setattr(gcp_iac, "_run_cmd", lambda argv, **k: calls.append(list(argv)) or type("P", (), {"returncode": 0, "stderr": ""})())
+    url = gcp_iac.ensure_ssh_tunnel("vm", "z", "p", local_port=20000, remote_ports=(18000, 18001))
+    assert url == "http://127.0.0.1:20000/v1"
+    assert calls[0][-4:] == ["-fNL", "127.0.0.1:20000:127.0.0.1:18000", "-L", "127.0.0.1:20001:127.0.0.1:18001"]
+
+
+def test_cli_gcp_plan_packing_flag(capsys):
+    rc = turbo_cli_main(["gcp", "plan", "--accel", "a100", "--packing", "2x_mps_apc_multilora"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["packing_mode"], out["replicas"], out["remote_ports"], out["enable_lora"]) == (
+        "2x_mps_apc_multilora", 2, [18000, 18001], True)

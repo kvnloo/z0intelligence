@@ -30,6 +30,15 @@ DEFAULT_MANIFEST_PATH = DEFAULT_IAC_DIR / "manifest.json"
 DEFAULT_LOCAL_TUNNEL_PORT = 18000
 DEFAULT_REMOTE_PORT = 8000
 VM_PREFIX = "voltron-turbo-"
+PACKING_SINGLE = "single"
+PACKING_2X_MPS = "2x_mps_apc_multilora"
+PACKING_MODES = (PACKING_SINGLE, PACKING_2X_MPS)
+PACKING_ACCELS = ("a100", "h200", "b200")
+# Fallback preset (mirrors manifest a100.packing_presets; voltron_a100_packing_microbench Arm C).
+DEFAULT_2X_PRESET: dict[str, Any] = {
+    "replicas": 2, "gpu_memory_utilization": 0.44, "enable_lora": True,
+    "max_loras": 4, "max_lora_rank": 16, "ports": [18000, 18001],
+}
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,12 @@ class GcpTurboPlan:
     startup_script: str
     create_argv: list[str]
     ssh_tunnel_argv: list[str]
+    packing_mode: str = PACKING_SINGLE
+    replicas: int = 1
+    enable_lora: bool = False
+    max_loras: int = 4
+    max_lora_rank: int = 16
+    remote_ports: tuple[int, ...] = (DEFAULT_REMOTE_PORT,)
 
 
 def load_iac_manifest(path: Path | None = None) -> dict[str, Any]:
@@ -69,8 +84,21 @@ def render_startup_script(
     accel: str,
     idle_min: int = 20,
     remote_port: int = DEFAULT_REMOTE_PORT,
+    packing_mode: str = PACKING_SINGLE,
+    remote_ports: Sequence[int] | None = None,
+    gpu_memory_utilization: float | None = None,
+    enable_lora: bool | None = None,
+    max_loras: int = 4,
+    max_lora_rank: int = 16,
 ) -> str:
     """Render deterministic, idempotent VM startup script (GCS fast mirror -> HF fallback + SHA-256 + idle reap)."""
+    if packing_mode == PACKING_2X_MPS:
+        return _render_packed_startup_script(
+            manifest, accel=accel, idle_min=idle_min, remote_ports=remote_ports,
+            gpu_memory_utilization=gpu_memory_utilization, enable_lora=enable_lora,
+            max_loras=max_loras, max_lora_rank=max_lora_rank)
+    if packing_mode != PACKING_SINGLE:
+        raise ValueError(f"unknown packing_mode {packing_mode!r}; choose from {list(PACKING_MODES)}")
     model = manifest["model"]
     acc_cfg = manifest["gcp"]["accelerators"][accel]
     env_map = {"VLLM_USE_FLASHINFER_SAMPLER": "0", **(acc_cfg.get("vllm_env") or {})}
@@ -160,6 +188,123 @@ nohup /opt/vllm-venv/bin/vllm serve "$MODEL_DIR" \\
 """
 
 
+def _render_packed_startup_script(
+    manifest: Mapping[str, Any],
+    *,
+    accel: str,
+    idle_min: int,
+    remote_ports: Sequence[int] | None,
+    gpu_memory_utilization: float | None,
+    enable_lora: bool | None,
+    max_loras: int,
+    max_lora_rank: int,
+) -> str:
+    """2x CUDA MPS replicas on one GPU (vllm, APC, optional Multi-LoRA). Idle reap needs ALL replicas idle."""
+    model = manifest["model"]
+    acc_cfg = manifest["gcp"]["accelerators"][accel]
+    ports = tuple(int(p) for p in (remote_ports or DEFAULT_2X_PRESET["ports"]))
+    util = DEFAULT_2X_PRESET["gpu_memory_utilization"] if gpu_memory_utilization is None else gpu_memory_utilization
+    env_map = {"VLLM_USE_FLASHINFER_SAMPLER": "0", **(acc_cfg.get("vllm_env") or {})}
+    env_map.setdefault("VLLM_ATTENTION_BACKEND", "TRITON_ATTN")
+    env_lines = "\n".join(f"export {k}={v}" for k, v in env_map.items())
+    if enable_lora is None:
+        enable_lora = bool(DEFAULT_2X_PRESET["enable_lora"])
+    lora = f"  --enable-lora --max-loras {int(max_loras)} --max-lora-rank {int(max_lora_rank)} \\\n" if enable_lora else ""
+    launches = "\n".join(f"""echo "[turbo-boot] starting vLLM replica {i} on 127.0.0.1:{port}"
+nohup /opt/vllm-venv/bin/vllm serve "$MODEL_DIR" \\
+  --served-model-name voltron-1.3-mini \\
+  --trust-remote-code \\
+  --dtype bfloat16 \\
+  --enable-prefix-caching \\
+  --gpu-memory-utilization {util} \\
+  --max-num-seqs {acc_cfg['max_num_seqs']} \\
+  --max-model-len {acc_cfg['max_model_len']} \\
+{lora}  --host 127.0.0.1 \\
+  --port {port} \\
+  >/var/log/voltron-turbo/vllm-{i}.log 2>&1 &""" for i, port in enumerate(ports))
+    ports_csv = ",".join(str(p) for p in ports)
+    return f"""#!/usr/bin/env bash
+set -euo pipefail
+exec > >(tee -a /var/log/voltron_turbo_boot.log) 2>&1
+export PATH=/opt/vllm-venv/bin:/opt/slm-venv/bin:/usr/local/bin:$PATH
+export HF_HUB_ENABLE_HF_TRANSFER=1
+export CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_THRESHOLD=64MiB
+export CLOUDSDK_STORAGE_SLICED_OBJECT_DOWNLOAD_MAX_COMPONENTS=16
+export CLOUDSDK_STORAGE_THREAD_COUNT=16
+export CLOUDSDK_CORE_DISABLE_PROMPTS=1
+{env_lines}
+
+MODEL_DIR=/opt/models/voltron-1.3-mini
+mkdir -p "$MODEL_DIR" /var/log/voltron-turbo
+
+# 1. Ensure /opt/vllm-venv exists.
+if [ ! -x /opt/vllm-venv/bin/vllm ]; then
+  echo "[turbo-boot] /opt/vllm-venv missing; bootstrapping with uv"
+  command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+  uv venv /opt/vllm-venv --python 3.11
+  uv pip install --python /opt/vllm-venv/bin/python vllm huggingface_hub hf_transfer
+fi
+
+# 2. Materialize SHA-256 verified weights.
+if [ ! -f "$MODEL_DIR/model.safetensors" ]; then
+  echo "[turbo-boot] fetching {model['hf_repo']}@{model['hf_revision']}"
+  if ! gcloud storage rsync -r -q "{model['gcs_mirror_uri']}" "$MODEL_DIR"; then
+    echo "[turbo-boot] GCS mirror unavailable; falling back to HuggingFace Hub"
+    /opt/vllm-venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('{model['hf_repo']}', revision='{model['hf_revision']}', local_dir='$MODEL_DIR')"
+  fi
+fi
+echo "{model['safetensors_sha256']}  $MODEL_DIR/model.safetensors" | sha256sum -c -
+
+# 3. Dead-man idle watchdog: the VM powers off only when ALL replica ports ({ports_csv}) are idle for {idle_min} min.
+cat > /usr/local/bin/voltron-idle-reaper.py <<'PYEOF'
+import time, urllib.request, os, subprocess
+IDLE_S = max(300, int(os.environ.get("TURBO_IDLE_S", "{idle_min * 60}")))
+PORTS = [int(p) for p in os.environ.get("TURBO_PORTS", "{ports_csv}").split(",")]
+last_active = time.monotonic()
+last_reqs = {{}}
+while True:
+    time.sleep(30)
+    for port in PORTS:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{{port}}/metrics", timeout=3) as r:
+                body = r.read().decode("utf-8", errors="ignore")
+            cur = 0
+            for ln in body.splitlines():
+                if ln.startswith("vllm:num_requests_running") or ln.startswith("vllm:num_requests_waiting"):
+                    try:
+                        if float(ln.rsplit(" ", 1)[-1]) > 0:
+                            last_active = time.monotonic()
+                    except ValueError:
+                        pass
+                if ln.startswith("vllm:request_success_total"):
+                    try:
+                        cur += int(float(ln.rsplit(" ", 1)[-1]))
+                    except ValueError:
+                        pass
+            if port in last_reqs and cur != last_reqs[port]:
+                last_active = time.monotonic()
+            last_reqs[port] = cur
+        except Exception:
+            pass
+    if time.monotonic() - last_active >= IDLE_S:
+        print("[voltron-idle-reaper] all replicas idle; powering off for auto-delete", flush=True)
+        subprocess.run(["poweroff"], check=False)
+        break
+PYEOF
+nohup python3 /usr/local/bin/voltron-idle-reaper.py >/var/log/voltron-turbo/reaper.log 2>&1 &
+
+# 4. CUDA MPS daemon so {len(ports)} vLLM replicas share one GPU concurrently.
+export CUDA_MPS_PIPE_DIRECTORY=/tmp/nvidia-mps
+export CUDA_MPS_LOG_DIRECTORY=/tmp/nvidia-mps-log
+mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
+nvidia-cuda-mps-control -d || echo "[turbo-boot] MPS daemon already running"
+
+# 5. Launch {len(ports)} vLLM replicas bound ONLY to loopback (accessed over private SSH tunnel).
+echo "[turbo-boot] packing=2x_mps_apc_multilora accel={accel} ports={ports_csv}"
+{launches}
+"""
+
+
 def build_gcp_plan(
     *,
     accel: str = "l4",
@@ -172,8 +317,17 @@ def build_gcp_plan(
     remote_port: int = DEFAULT_REMOTE_PORT,
     vm_name: str | None = None,
     manifest_path: Path | None = None,
+    packing_mode: str = PACKING_SINGLE,
+    replicas: int | None = None,
+    enable_lora: bool | None = None,
+    max_loras: int | None = None,
+    max_lora_rank: int | None = None,
+    remote_ports: Sequence[int] | None = None,
+    gpu_memory_utilization: float | None = None,
 ) -> GcpTurboPlan:
     """Build a declarative, reproducible GCP Spot GPU spin-up plan (zero side effects)."""
+    if packing_mode not in PACKING_MODES:
+        raise ValueError(f"unknown packing_mode {packing_mode!r}; choose from {list(PACKING_MODES)}")
     man = load_iac_manifest(manifest_path)
     gcp = man["gcp"]
     acc = accel.strip().lower()
@@ -186,7 +340,33 @@ def build_gcp_plan(
     zones = (zone,) if zone else acc_zones
     chosen_zone = zones[0]
     name = vm_name or f"{VM_PREFIX}{acc}-{time.strftime('%m%d%H%M', time.gmtime())}"
-    script = render_startup_script(man, accel=acc, idle_min=idle_min, remote_port=remote_port)
+    packed = packing_mode == PACKING_2X_MPS
+    if packed:
+        if acc not in PACKING_ACCELS:
+            raise ValueError(f"packing_mode {packing_mode!r} requires accel in {list(PACKING_ACCELS)}, got {acc!r}")
+        preset = {**DEFAULT_2X_PRESET, **((acc_cfg.get("packing_presets") or {}).get(packing_mode) or {})}
+        replicas = int(preset["replicas"] if replicas is None else replicas)
+        if replicas != 2:
+            raise ValueError(f"packing_mode {packing_mode!r} supports exactly replicas=2, got {replicas}")
+        ports = tuple(int(p) for p in (remote_ports if remote_ports is not None else preset["ports"]))
+        if len(ports) != replicas or len(set(ports)) != replicas:
+            raise ValueError(f"remote_ports must be {replicas} distinct ports, got {list(ports)}")
+        if int(local_port) + replicas - 1 > 65535:
+            raise ValueError("local_port range exceeds 65535")
+        util = float(preset["gpu_memory_utilization"] if gpu_memory_utilization is None else gpu_memory_utilization)
+        if not 0.0 < util <= 0.5:
+            raise ValueError(f"gpu_memory_utilization {util} x {replicas} replicas must fit one GPU (<=0.5 each)")
+        lora = bool(preset["enable_lora"] if enable_lora is None else enable_lora)
+        n_loras = int(preset["max_loras"] if max_loras is None else max_loras)
+        rank = int(preset["max_lora_rank"] if max_lora_rank is None else max_lora_rank)
+        script = render_startup_script(
+            man, accel=acc, idle_min=idle_min, packing_mode=packing_mode, remote_ports=ports,
+            gpu_memory_utilization=util, enable_lora=lora, max_loras=n_loras, max_lora_rank=rank)
+    else:
+        replicas, ports, lora = 1, (int(remote_port),), bool(enable_lora)
+        n_loras = 4 if max_loras is None else int(max_loras)
+        rank = 16 if max_lora_rank is None else int(max_lora_rank)
+        script = render_startup_script(man, accel=acc, idle_min=idle_min, remote_port=remote_port)
 
     create_argv = [
         "gcloud", "compute", "instances", "create", name,
@@ -215,7 +395,7 @@ def build_gcp_plan(
         "-o", "BatchMode=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=30",
-        "-fNL", f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+        *_forward_args(int(local_port), ports),
     ]
     model = man["model"]
     return GcpTurboPlan(
@@ -232,7 +412,7 @@ def build_gcp_plan(
         idle_min=int(idle_min),
         max_min=int(max_min),
         local_port=int(local_port),
-        remote_port=int(remote_port),
+        remote_port=int(ports[0]) if packed else int(remote_port),
         model_hf_repo=model["hf_repo"],
         model_hf_rev=model["hf_revision"],
         safetensors_sha256=model["safetensors_sha256"],
@@ -241,7 +421,21 @@ def build_gcp_plan(
         startup_script=script,
         create_argv=create_argv,
         ssh_tunnel_argv=ssh_tunnel_argv,
+        packing_mode=packing_mode,
+        replicas=replicas,
+        enable_lora=lora,
+        max_loras=n_loras,
+        max_lora_rank=rank,
+        remote_ports=ports,
     )
+
+
+def _forward_args(local_port: int, remote_ports: Sequence[int]) -> list[str]:
+    """`-fNL` for the primary port, `-L` for every extra replica (local_port+idx -> remote_ports[idx])."""
+    out = ["-fNL", f"127.0.0.1:{local_port}:127.0.0.1:{remote_ports[0]}"]
+    for idx, rp in enumerate(remote_ports[1:], start=1):
+        out += ["-L", f"127.0.0.1:{local_port + idx}:127.0.0.1:{rp}"]
+    return out
 
 
 def _run_cmd(argv: Sequence[str], *, timeout_s: float = 30.0) -> subprocess.CompletedProcess:
@@ -294,11 +488,14 @@ def _port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def ensure_ssh_tunnel(vm_name: str, zone: str, project: str, *, local_port: int = DEFAULT_LOCAL_TUNNEL_PORT, remote_port: int = DEFAULT_REMOTE_PORT) -> str:
+def ensure_ssh_tunnel(vm_name: str, zone: str, project: str, *, local_port: int = DEFAULT_LOCAL_TUNNEL_PORT,
+                      remote_port: int = DEFAULT_REMOTE_PORT, remote_ports: Sequence[int] | None = None) -> str:
+    """Forward one or more replica ports; returns the primary URL (local_port)."""
+    rports = tuple(int(p) for p in remote_ports) if remote_ports else (int(remote_port),)
     ok, _ = _local_endpoint_alive(local_port)
-    if ok:
+    if ok and all(_port_open(local_port + i) for i in range(1, len(rports))):
         return f"http://127.0.0.1:{local_port}/v1"
-    if not _port_open(local_port):
+    if not any(_port_open(local_port + i) for i in range(len(rports))):
         argv = [
             "gcloud", "compute", "ssh", vm_name,
             f"--project={project}",
@@ -308,7 +505,7 @@ def ensure_ssh_tunnel(vm_name: str, zone: str, project: str, *, local_port: int 
             "-o", "BatchMode=yes",
             "-o", "ExitOnForwardFailure=yes",
             "-o", "ServerAliveInterval=30",
-            "-fNL", f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+            *_forward_args(local_port, rports),
         ]
         proc = _run_cmd(argv, timeout_s=30.0)
         if proc.returncode != 0:
@@ -327,6 +524,8 @@ def gcp_up(
     wait_ready_s: int = 240,
     yes: bool = False,
     manifest_path: Path | None = None,
+    packing_mode: str = PACKING_SINGLE,
+    enable_lora: bool | None = None,
 ) -> dict[str, Any]:
     """Reuse a warm `voltron-turbo-*` VM in <1s, or provision a Spot GPU VM via declarative IaC."""
     plan = build_gcp_plan(
@@ -337,13 +536,17 @@ def gcp_up(
         max_min=max_min,
         local_port=local_port,
         manifest_path=manifest_path,
+        packing_mode=packing_mode,
+        enable_lora=enable_lora,
     )
+    tun_kw = {"remote_ports": plan.remote_ports} if len(plan.remote_ports) > 1 else {}
+    extra_eps = [f"http://127.0.0.1:{local_port + i}/v1" for i in range(len(plan.remote_ports))]
 
     # 0. Instant warm reuse (<1s)!
     running = [v for v in list_turbo_vms(plan.project, manifest_path=manifest_path) if v.get("status") == "RUNNING"]
     if running:
         vm = running[0]
-        endpoint = ensure_ssh_tunnel(vm["name"], vm["zone"], plan.project, local_port=local_port)
+        endpoint = ensure_ssh_tunnel(vm["name"], vm["zone"], plan.project, local_port=local_port, **tun_kw)
         ok, models = _local_endpoint_alive(local_port)
         return {
             "ok": ok,
@@ -352,6 +555,7 @@ def gcp_up(
             "endpoint": endpoint,
             "models": models,
             "router_bypassed": True,
+            **({"endpoints": extra_eps} if tun_kw else {}),
         }
 
     if not yes:
@@ -412,7 +616,7 @@ def gcp_up(
     ready = False
     while time.monotonic() - t0 < wait_ready_s:
         try:
-            endpoint = ensure_ssh_tunnel(plan.vm_name, created_zone, plan.project, local_port=local_port)
+            endpoint = ensure_ssh_tunnel(plan.vm_name, created_zone, plan.project, local_port=local_port, **tun_kw)
             ok, models = _local_endpoint_alive(local_port)
             if ok and models:
                 ready = True
@@ -433,6 +637,7 @@ def gcp_up(
         "endpoint": endpoint,
         "models": models,
         "router_bypassed": True,
+        **({"endpoints": extra_eps} if tun_kw else {}),
     }
 
 

@@ -86,6 +86,10 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
         p.add_argument("--idle-min", type=int, default=20)
         p.add_argument("--max-min", type=int, default=90)
         p.add_argument("--local-port", type=int, default=DEFAULT_LOCAL_TUNNEL_PORT)
+        p.add_argument("--packing", choices=("single", "2x_mps_apc_multilora"), default="single",
+                       help="GPU packing: single vLLM, or 2x CUDA MPS replicas with APC (+Multi-LoRA)")
+        p.add_argument("--enable-lora", action="store_true", default=None,
+                       help="Enable vLLM LoRA (default on for 2x_mps_apc_multilora)")
         if name == "up":
             p.add_argument("--yes", action="store_true", help="Confirm Spot VM spend if no warm VM is running")
             p.add_argument("--wait-s", type=int, default=240)
@@ -109,6 +113,8 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
             idle_min=a.idle_min,
             max_min=a.max_min,
             local_port=a.local_port,
+            packing_mode=a.packing,
+            enable_lora=a.enable_lora,
         )
         out = {
             "vm_name": plan.vm_name,
@@ -127,6 +133,10 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
             "safetensors_sha256": plan.safetensors_sha256,
             "gcs_mirror_uri": plan.gcs_mirror_uri,
             "vllm_env": plan.vllm_env,
+            "packing_mode": plan.packing_mode,
+            "replicas": plan.replicas,
+            "enable_lora": plan.enable_lora,
+            "remote_ports": list(plan.remote_ports),
             "create_cmd": " ".join(plan.create_argv),
             "ssh_tunnel_cmd": " ".join(plan.ssh_tunnel_argv),
         }
@@ -147,6 +157,8 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
             local_port=a.local_port,
             wait_ready_s=a.wait_s,
             yes=a.yes,
+            packing_mode=a.packing,
+            enable_lora=a.enable_lora,
         )
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1

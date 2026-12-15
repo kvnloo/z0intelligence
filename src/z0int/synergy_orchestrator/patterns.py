@@ -23,15 +23,17 @@ import json
 import math
 import random
 import re
+import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .inventory import DomainExclusion, L1ACacheGuard, ModelInventory
 from .oracles import extract_answer, extract_code, run_python, verify
-from .schema import MECHANICAL_ORACLES, OrchestrationStep, SynergyRun, SynergyTask, build_run, sha256_text
+from .schema import MECHANICAL_ORACLES, ModelProfile, OrchestrationStep, SynergyRun, SynergyTask, build_run, sha256_text
 
 PLAN_CAP_TOK = 400
 FINAL_CAP_TOK = 250
@@ -101,22 +103,54 @@ class SpendRefused(PermissionError):
     pass
 
 
+def _is_local_url(url: str) -> bool:
+    return url.startswith(("http://127.0.0.1", "http://localhost"))
+
+
+def resolve_endpoint(profile: ModelProfile, lane: int | None) -> str | None:
+    """Deterministically pin lane i to endpoints[i % n] (None when the profile has no replicas)."""
+    eps = profile.endpoints
+    if not eps or lane is None:
+        return None
+    return eps[lane % len(eps)]
+
+
 class HttpOpenAIClient:
-    """Live client for local OpenAI-compatible servers. Refuses every non-local backend ($0 spend)."""
+    """Live client for local OpenAI-compatible servers. Refuses every non-local backend ($0 spend).
+
+    Profiles may list several replica `endpoints` (e.g. 2x CUDA MPS). Requests carrying a `lane` are
+    pinned to endpoints[lane % n] so each replica keeps a warm prefix cache for its lanes; requests
+    without a lane use a thread-safe round-robin counter. `ModelProfile.backend_url` stays the default.
+    """
 
     def __init__(self, inventory: ModelInventory, *, timeout_s: float = 120.0):
         self.inventory = inventory
         self.timeout_s = timeout_s
+        self._rr = itertools.count()
+        self._rr_lock = threading.Lock()
 
-    def endpoint(self, model_id: str) -> str:
+    def select_endpoint(self, model_id: str, lane: int | None = None) -> str:
         p = self.inventory.get(model_id)
-        url = p.backend_url
-        if not url.startswith(("http://127.0.0.1", "http://localhost")):
+        if not p.endpoints:
+            return p.backend_url
+        pinned = resolve_endpoint(p, lane)
+        if pinned is not None:
+            return pinned
+        with self._rr_lock:
+            i = next(self._rr)
+        return p.endpoints[i % len(p.endpoints)]
+
+    def endpoint(self, model_id: str, lane: int | None = None, *, preferred: str | None = None) -> str:
+        p = self.inventory.get(model_id)
+        url = preferred if preferred and preferred in p.endpoints else self.select_endpoint(model_id, lane)
+        if not _is_local_url(url):
             raise SpendRefused(f"{model_id} backend {url!r} is not a local HTTP server; live calls refused")
         return url.rstrip("/") + "/chat/completions"
 
     def complete(self, model_id, prompt, *, max_tokens, n=1, temperature=0.0, extra=None):
-        url = self.endpoint(model_id)
+        lane = extra.get("lane") if extra else None
+        url = self.endpoint(model_id, lane if isinstance(lane, int) else None,
+                            preferred=extra.get("endpoint") if extra else None)
         payload = {"model": model_id, "messages": [{"role": "user", "content": prompt}],
                    "max_tokens": max_tokens, "n": n, "temperature": temperature}
         if extra and "enable_thinking" in extra:  # vLLM/Qwen-style chat template switch
@@ -186,13 +220,17 @@ class _Recorder:
              verified_ok=None, extra=None) -> list[Completion]:
         kw = {"extra": extra} if extra else {}  # only pass extras when used: older clients stay valid
         outs = self.ctx.client.complete(model_id, prompt, max_tokens=max_tokens, n=n, temperature=temperature, **kw)
+        return self.record(role, model_id, direction, prompt, outs, verified_ok=verified_ok, meta=extra)
+
+    def record(self, role, model_id, direction, prompt, outs, *, verified_ok=None, meta=None) -> list[Completion]:
+        """Record already-obtained completions (used to log concurrent lanes in deterministic order)."""
         if not outs:
             outs = [Completion("", est_tokens(prompt), 0, 0.0, "stop")]
         in_tok = outs[0].in_tok  # one prompt, n samples (shared prefill)
         out_tok = sum(c.out_tok for c in outs)
         wall = max(c.wall_ms for c in outs)
         self._add(role, model_id, direction, in_tok, out_tok, wall, verified_ok, "\n\x1e".join(c.text for c in outs),
-                  meta=extra)
+                  meta=meta)
         return outs
 
     def exact(self, role, code: str, direction="bottom_up", *, solver="exact-solver"):
@@ -628,6 +666,9 @@ class MassiveContextVerify(Pattern):
     3. Every trial goes through the task's mechanical oracle. Votes, agreement and LLM judges are
        never evidence; a non-mechanical oracle or K failures abstain (answer None, verified False).
     4. The first verified witness is returned (early_stop_on_verified stops billing further lanes).
+       With max_concurrency > 1, lanes run in bounded concurrent waves (e.g. 2x CUDA MPS replicas);
+       lanes are recorded in lane order, the first verified lane in a wave is the witness, and a
+       verified wave stops later waves. max_concurrency=1 keeps the exact sequential early stop.
        With require_finalizer, a <=250-token frontier finalizer compacts it and is re-verified.
     """
     name = "MassiveContextVerify"
@@ -636,12 +677,15 @@ class MassiveContextVerify(Pattern):
 
     def __init__(self, *, fanout_k: int = 64, early_stop_on_verified: bool = True, enable_thinking: bool = False,
                  cartridge_id: str | None = None, shared_prefix: bool = True, require_finalizer: bool = False,
-                 **assignment):
+                 max_concurrency: int = 1, **assignment):
         if require_finalizer:
             self.roles = ("planner", "swarm", "finalizer")
         super().__init__(**assignment)
         if isinstance(fanout_k, bool) or not isinstance(fanout_k, int) or fanout_k < 1:
             raise ValueError("fanout_k must be an integer >= 1")
+        if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int) or max_concurrency < 1:
+            raise ValueError("max_concurrency must be an integer >= 1")
+        self.max_concurrency = max_concurrency
         if enable_thinking:
             raise ValueError("enable_thinking must be False for swarm tool/script generation "
                              "(graveyard ban_voltron_thinking_on_for_tool_scripts)")
@@ -654,6 +698,50 @@ class MassiveContextVerify(Pattern):
         lanes = inventory.get(self.assignment["swarm"]).max_parallel_lanes
         if self.fanout_k > lanes:
             raise ValueError(f"fanout_k {self.fanout_k} exceeds {self.assignment['swarm']} max_parallel_lanes {lanes}")
+
+    def _run_waves(self, task, ctx, rec, diag, meta, prefix, ask, code_task, max_tok):
+        model = self.assignment["swarm"]
+        profile = ctx.inventory.get(model)
+        witness = None
+        diag["max_concurrency"] = self.max_concurrency
+        diag["waves"] = 0
+        diag["wave_wall_ms"] = 0.0  # wave-parallel wall time: sum over waves of the slowest lane
+        launched = 0
+        while launched < self.fanout_k:
+            size = min(self.max_concurrency, self.fanout_k - launched)
+            lanes = list(range(launched, launched + size))
+            extras = []
+            for lane in lanes:
+                ex = {**meta, "lane": lane, "wave": diag["waves"], "wave_concurrency": size}
+                ep = resolve_endpoint(profile, lane)
+                if ep:
+                    ex["endpoint"] = ep
+                extras.append(ex)
+
+            def one(lane, ex):
+                return ctx.client.complete(model, f"{prefix}\nLANE {lane + 1}/{self.fanout_k}: {ask}",
+                                           max_tokens=max_tok, n=1, temperature=0.0, extra=ex)
+
+            with ThreadPoolExecutor(max_workers=size) as pool:
+                futs = [pool.submit(one, lane, ex) for lane, ex in zip(lanes, extras)]
+                results = [f.result() for f in futs]  # lane order; re-raises the first failure
+            wave_ms = 0.0
+            for lane, ex, outs in zip(lanes, extras, results):
+                recd = rec.record("offload", model, "top_down", "", outs, meta=ex)
+                wave_ms = max(wave_ms, max(c.wall_ms for c in recd))
+                cand = extract_code(recd[0].text) if code_task else extract_answer(recd[0].text)
+                ok = verify(task, cand) is True
+                rec.mark_last(ok)
+                if ok and witness is None:
+                    witness, diag["witness_lane"] = cand, lane  # first verified lane in lane order
+            launched += size
+            diag["waves"] += 1
+            diag["trials"] = launched
+            diag["wave_wall_ms"] += wave_ms
+            if witness is not None and self.early_stop:
+                diag["early_stopped"] = launched < self.fanout_k
+                break
+        return witness
 
     def _execute(self, task, ctx, rec):
         diag: dict[str, Any] = {"fanout_k": self.fanout_k, "trials": 0, "evidence": "none", "enable_thinking": False,
@@ -679,21 +767,25 @@ class MassiveContextVerify(Pattern):
         code_task = task.oracle_kind in ("python_exec", "unit_test")
         ask = "reply with one ```python block." if code_task else "attempt independently. End with one line: ANSWER: <answer>"
         witness = None
-        for lane in range(self.fanout_k):
-            out = rec.call("offload", self.assignment["swarm"], "top_down",
-                           f"{prefix}\nLANE {lane + 1}/{self.fanout_k}: {ask}",
-                           max_tokens=self.assignment.get("swarm_max_tokens", 768), n=1, temperature=0.0,
-                           extra={**meta, "lane": lane})[0]
-            cand = extract_code(out.text) if code_task else extract_answer(out.text)
-            ok = verify(task, cand) is True  # fail closed: only a mechanical True counts
-            rec.mark_last(ok)
-            diag["trials"] = lane + 1
-            if ok:
-                witness = cand
-                diag["witness_lane"] = lane
-                if self.early_stop:
-                    diag["early_stopped"] = lane + 1 < self.fanout_k
-                    break
+        max_tok = self.assignment.get("swarm_max_tokens", 768)
+        if self.max_concurrency == 1:
+            for lane in range(self.fanout_k):
+                out = rec.call("offload", self.assignment["swarm"], "top_down",
+                               f"{prefix}\nLANE {lane + 1}/{self.fanout_k}: {ask}",
+                               max_tokens=max_tok, n=1, temperature=0.0,
+                               extra={**meta, "lane": lane})[0]
+                cand = extract_code(out.text) if code_task else extract_answer(out.text)
+                ok = verify(task, cand) is True  # fail closed: only a mechanical True counts
+                rec.mark_last(ok)
+                diag["trials"] = lane + 1
+                if ok:
+                    witness = cand
+                    diag["witness_lane"] = lane
+                    if self.early_stop:
+                        diag["early_stopped"] = lane + 1 < self.fanout_k
+                        break
+        else:
+            witness = self._run_waves(task, ctx, rec, diag, meta, prefix, ask, code_task, max_tok)
         if witness is None:
             diag["error"] = f"all {diag['trials']} trials failed the mechanical oracle; abstaining"
             diag["action"] = "abstain"

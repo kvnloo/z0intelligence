@@ -83,6 +83,8 @@ class ModelProfile:
     usd_per_gpu_hour: float = 0.0   # planning default until the live A100 packing microbench receipt
     supports_multilora: bool = False
     supports_prefix_sharing: bool = False
+    # Optional replica endpoints (e.g. 2x CUDA MPS). Empty => only `backend_url` is used.
+    endpoints: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _req_str(self.model_id, "model_id")
@@ -102,6 +104,8 @@ class ModelProfile:
             val = getattr(self, name)
             if not isinstance(val, tuple) or not all(isinstance(d, str) and d for d in val):
                 raise SchemaError(f"{name} must be a tuple of non-empty strings")
+        if not isinstance(self.endpoints, tuple) or not all(isinstance(e, str) and e for e in self.endpoints):
+            raise SchemaError("endpoints must be a tuple of non-empty strings")
         if set(self.strong_domains) & set(self.excluded_domains):
             raise SchemaError(f"{self.model_id}: a domain cannot be both strong and excluded")
 
@@ -133,6 +137,7 @@ class ModelProfile:
                 usd_per_gpu_hour=d.get("usd_per_gpu_hour", 0.0),
                 supports_multilora=d.get("supports_multilora", False),
                 supports_prefix_sharing=d.get("supports_prefix_sharing", False),
+                endpoints=tuple(d.get("endpoints", ())),
             )
         except KeyError as e:
             raise SchemaError(f"model profile missing field {e}") from None
