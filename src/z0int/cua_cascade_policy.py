@@ -10,6 +10,14 @@ verbatim through :func:`evaluate_desktop_escalation`). One call to
   ("set a timer for seven minutes" -> ``TIMER 7``), and compiled site procedures.
   A procedure runs only when the observed site generation equals the generation it
   was compiled against (freshness guard). Unknown or stale falls through.
+  A procedure compiled with DOM target bindings is also checked one step at a
+  time (``CascadeStep.procedure_step``): before a Tier-0 step runs, every target
+  must resolve to a DOM element whose id is unique in the document and whose
+  structural path and scope fingerprint equal the compiled ones (CF-07b). The
+  role + accessible-name + count check is not enough on its own: a
+  ``<label for>`` decoy can take a field's accessible name while the count stays
+  1. Any mismatch fails closed and goes straight to Tier 2 with the typed reason
+  ``duplicate_dom_id`` or ``dom_decoy_or_structure_mismatch``.
 * **Tier 1a, HobbyLM-1B.** Frozen ``tau = 0.84`` + ``UNKNOWN`` abstention. Abstain,
   below tau, or invalid probability hands off to Tier 1b when a Dexter observation
   exists, otherwise to Tier 2.
@@ -33,9 +41,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
+import hashlib
+import json
 import math
 import re
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, Sequence
 
 from . import dispatch_authority
 from .desktop_execution_contract import (
@@ -122,6 +132,8 @@ class Tier0Match:
     value: float | int | None = None
     procedure_id: str | None = None
     generation: str | None = None
+    step_index: int | None = None
+    dom_bound: bool = False
 
 
 def match_number_word_task(task: str) -> Tier0Match | None:
@@ -157,15 +169,182 @@ def match_number_word_task(task: str) -> Tier0Match | None:
     return None
 
 
+# --------------------------------------------------------------------------- Tier 0 DOM binding (CF-07b)
+
+DUPLICATE_DOM_ID = "duplicate_dom_id"
+DOM_DECOY_OR_STRUCTURE_MISMATCH = "dom_decoy_or_structure_mismatch"
+DOM_BINDING_EVIDENCE_MISSING = "dom_binding_evidence_missing"
+DOM_BINDING_NOT_COMPILED = "dom_binding_not_compiled"
+PROCEDURE_STEP_OUT_OF_RANGE = "compiled_procedure_step_out_of_range"
+DOM_BINDING_ABORT_REASONS = frozenset({
+    DUPLICATE_DOM_ID, DOM_DECOY_OR_STRUCTURE_MISMATCH, DOM_BINDING_EVIDENCE_MISSING,
+    DOM_BINDING_NOT_COMPILED, PROCEDURE_STEP_OUT_OF_RANGE,
+})
+
+# Attributes that describe a node's identity and wiring. Values, styles, checked/open
+# state and text content (other than label text) are left out on purpose, so typing
+# into a field or re-rendering a heading does not change the fingerprint.
+_FINGERPRINT_ATTRS = ("id", "name", "type", "for", "role", "aria-label", "aria-labelledby",
+                      "aria-describedby", "hidden", "disabled", "form")
+
+
+def structural_dom_path(chain: Sequence[Mapping[str, Any]]) -> str:
+    """Canonical ancestor path, root first: ``tag[sibling_index]#id`` joined by ``>``.
+
+    ``chain`` lists the target and its ancestors (any order is accepted as long as each
+    entry has ``depth``; depth 0 is the document root). ``index`` is the element's
+    position among all element siblings, so a sibling inserted before the target, or
+    any ancestor, changes the path.
+    """
+    parts = []
+    for node in sorted(chain, key=lambda n: int(n["depth"])):
+        tag = str(node["tag"]).lower()
+        idx = int(node["index"])
+        if idx < 0:
+            raise ValueError("sibling index must be >= 0")
+        nid = node.get("id")
+        parts.append(f"{tag}[{idx}]" + (f"#{nid}" if nid else ""))
+    if not parts:
+        raise ValueError("structural path needs at least one node")
+    return ">".join(parts)
+
+
+def dom_generation_hash(nodes: Sequence[Mapping[str, Any]]) -> str:
+    """SHA-256 fingerprint of a target's scope subtree (its form, dialog or parent).
+
+    Each node is ``{"depth", "tag", "attrs": {...}, "label_text"?}`` in document order.
+    Only identity/wiring attributes count (see ``_FINGERPRINT_ATTRS``); label text counts
+    because it sets accessible names. Inserting, removing, re-parenting or re-wiring any
+    node changes the hash; a value update does not.
+    """
+    rows = []
+    for node in nodes:
+        attrs = node.get("attrs") or {}
+        row = [int(node["depth"]), str(node["tag"]).lower()]
+        row.append([[k, str(attrs[k])] for k in _FINGERPRINT_ATTRS if attrs.get(k) is not None])
+        if str(node["tag"]).lower() == "label":
+            row.append(" ".join(str(node.get("label_text") or "").split()))
+        rows.append(row)
+    blob = json.dumps(rows, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class DomTargetBinding:
+    """Compiled DOM identity of one target slot (``target``/``target_src``/``target_dst``)."""
+
+    slot: str
+    role: str
+    accessible_name: str
+    dom_id: str | None
+    structural_dom_path: str
+    dom_generation_hash: str
+
+    def __post_init__(self) -> None:
+        if not self.slot or not self.structural_dom_path or not self.dom_generation_hash:
+            raise ValueError("DomTargetBinding needs slot, structural_dom_path and dom_generation_hash")
+
+
+@dataclass(frozen=True)
+class DomTargetEvidence:
+    """Live DOM facts for the element a Tier-0 step is about to act on.
+
+    ``dom_id_count`` is how many elements in the document carry ``dom_id`` (0 when the
+    element has no id). ``duplicate_ids_in_scope`` lists any id inside the target's
+    scope that appears more than once in the document. ``label_control_matches`` is
+    False when some ``<label for=dom_id>`` resolves to a different element.
+    """
+
+    slot: str
+    role: str
+    accessible_name: str
+    dom_id: str | None
+    dom_id_count: int
+    structural_dom_path: str
+    dom_generation_hash: str
+    duplicate_ids_in_scope: tuple[str, ...] = ()
+    label_control_matches: bool = True
+
+    def __post_init__(self) -> None:
+        if self.dom_id_count < 0:
+            raise ValueError("dom_id_count must be >= 0")
+
+
+@dataclass(frozen=True)
+class DomBindingCheck:
+    """Why a compiled step's DOM binding was accepted or refused."""
+
+    ok: bool
+    reason: str
+    step: int | None
+    slot: str | None = None
+    detail: str = ""
+
+
+def check_dom_binding(bindings: Sequence[DomTargetBinding],
+                      evidence: Sequence[DomTargetEvidence],
+                      step: int | None = None) -> DomBindingCheck:
+    """Fail-closed comparison of one step's compiled bindings against live evidence."""
+    by_slot: dict[str, DomTargetEvidence] = {}
+    for ev in evidence:
+        if ev.slot in by_slot:
+            return DomBindingCheck(False, DOM_DECOY_OR_STRUCTURE_MISMATCH, step, ev.slot,
+                                   "two live elements reported for one slot")
+        by_slot[ev.slot] = ev
+    bound = {b.slot for b in bindings}
+    for slot in sorted(set(by_slot) - bound):
+        return DomBindingCheck(False, DOM_DECOY_OR_STRUCTURE_MISMATCH, step, slot,
+                               "live target for a slot the procedure never bound")
+    for b in bindings:
+        ev = by_slot.get(b.slot)
+        if ev is None:
+            return DomBindingCheck(False, DOM_BINDING_EVIDENCE_MISSING, step, b.slot,
+                                   "no live DOM evidence for a bound target")
+        if ev.dom_id_count > 1:
+            return DomBindingCheck(False, DUPLICATE_DOM_ID, step, b.slot,
+                                   f"id {ev.dom_id!r} appears {ev.dom_id_count} times")
+        if ev.duplicate_ids_in_scope:
+            return DomBindingCheck(False, DUPLICATE_DOM_ID, step, b.slot,
+                                   f"duplicate ids in scope: {sorted(ev.duplicate_ids_in_scope)}")
+        mismatches = []
+        if (ev.role, ev.accessible_name) != (b.role, b.accessible_name):
+            mismatches.append("role_or_name")
+        if ev.dom_id != b.dom_id:
+            mismatches.append("dom_id")
+        if b.dom_id is not None and ev.dom_id_count != 1:
+            mismatches.append("dom_id_missing")
+        if not ev.label_control_matches:
+            mismatches.append("label_target_hijack")
+        if ev.structural_dom_path != b.structural_dom_path:
+            mismatches.append("structural_dom_path")
+        if ev.dom_generation_hash != b.dom_generation_hash:
+            mismatches.append("dom_generation_hash")
+        if mismatches:
+            return DomBindingCheck(False, DOM_DECOY_OR_STRUCTURE_MISMATCH, step, b.slot,
+                                   ",".join(mismatches))
+    return DomBindingCheck(True, "dom_binding_ok", step)
+
+
 @dataclass(frozen=True)
 class CompiledProcedure:
-    """A site procedure compiled from verified traces, valid for one site generation."""
+    """A site procedure compiled from verified traces, valid for one site generation.
+
+    ``dom_bindings`` (optional) is aligned with ``steps``: entry ``i`` holds the DOM
+    bindings of every target step ``i`` acts on (empty for goto/wait/keypress steps).
+    A procedure without bindings can still be entered as a whole, but a per-step
+    check (``CascadeStep.procedure_step``) on it fails closed.
+    """
 
     site: str
     procedure_id: str
     generation: str
     steps: tuple[str, ...]
     irreversible: bool = False
+    dom_bindings: tuple[tuple[DomTargetBinding, ...], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.dom_bindings and len(self.dom_bindings) != len(self.steps):
+            raise ValueError("dom_bindings must have one entry per step")
 
 
 # --------------------------------------------------------------------------- Tier 1b / 2 inputs
@@ -218,6 +397,11 @@ class CascadeStep:
     cua_outcome: CuaExecutionOutcome | None = None
     transport_event: HermesTransportEvent | None = None
     dispatch_request: Mapping[str, Any] | None = None
+    # Per-step Tier-0 check (CF-07b). With ``procedure_step`` set, ``site_generation`` is
+    # the generation observed when the procedure was entered, and ``dom_evidence``
+    # describes the live element(s) this step would act on.
+    procedure_step: int | None = None
+    dom_evidence: tuple[DomTargetEvidence, ...] = ()
 
 
 # --------------------------------------------------------------------------- receipt
@@ -247,6 +431,7 @@ class CascadeReceipt:
     cua_outcome: CuaExecutionOutcome | None = None
     hermes_recovery: HermesRecoveryDecision | None = None
     ledger: Mapping[str, Any] | None = None
+    dom_check: DomBindingCheck | None = None
     policy_version: str = CASCADE_POLICY_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -311,14 +496,19 @@ class CuaCascadePolicy:
                                         "irreversible_action_requires_frontier"))
             return self._tier2(step, trail, "irreversible_action_requires_frontier", 0)
 
-        t0 = self._tier0(step)
+        t0, dom_check = self._tier0(step)
         if isinstance(t0, Tier0Match):
             return CascadeReceipt(
                 tier="tier0_deterministic", route="dispatch", reason=t0.kind,
                 action=t0.action, llm_calls=0, dispatched=True,
                 final_disposition="ready_for_cua_dispatch", replay_permitted=False,
-                trail=tuple(trail), tier0=t0,
+                trail=tuple(trail), tier0=t0, dom_check=dom_check,
             )
+        if t0 in DOM_BINDING_ABORT_REASONS:
+            # A page that has a decoy in it is not one to hand to a local model either:
+            # abort the compiled replay and go straight to the frontier.
+            trail.append(TierTransition("tier0_deterministic", "tier2_frontier", t0))
+            return replace(self._tier2(step, trail, t0, 0), dom_check=dom_check)
         trail.append(TierTransition("tier0_deterministic", "tier1a_hobbylm", t0))
 
         llm_calls = 0
@@ -343,17 +533,43 @@ class CuaCascadePolicy:
         trail.append(TierTransition("tier1a_hobbylm", "tier2_frontier", why))
         return self._tier2(step, trail, why, llm_calls, escalation)
 
-    def _tier0(self, step: CascadeStep) -> Tier0Match | str:
+    def _tier0(self, step: CascadeStep) -> tuple[Tier0Match | str, DomBindingCheck | None]:
         if step.site is not None and step.site in self.procedures:
             proc = self.procedures[step.site]
             if step.site_generation is None:
-                return "compiled_procedure_generation_unknown"
+                return "compiled_procedure_generation_unknown", None
             if step.site_generation != proc.generation:
-                return "compiled_procedure_stale"
-            return Tier0Match(kind="compiled_procedure", action=" ; ".join(proc.steps),
-                              procedure_id=proc.procedure_id, generation=proc.generation)
+                return "compiled_procedure_stale", None
+            if step.procedure_step is None:
+                return Tier0Match(kind="compiled_procedure", action=" ; ".join(proc.steps),
+                                  procedure_id=proc.procedure_id, generation=proc.generation,
+                                  dom_bound=bool(proc.dom_bindings)), None
+            return self._tier0_step(proc, step)
+        if step.procedure_step is not None:
+            return DOM_BINDING_NOT_COMPILED, DomBindingCheck(
+                False, DOM_BINDING_NOT_COMPILED, step.procedure_step,
+                detail="no compiled procedure for this site")
         m = match_number_word_task(step.task)
-        return m if m is not None else "no_deterministic_match"
+        return (m if m is not None else "no_deterministic_match"), None
+
+    @staticmethod
+    def _tier0_step(proc: CompiledProcedure,
+                    step: CascadeStep) -> tuple[Tier0Match | str, DomBindingCheck]:
+        i = step.procedure_step
+        assert i is not None
+        if not 0 <= i < len(proc.steps):
+            return PROCEDURE_STEP_OUT_OF_RANGE, DomBindingCheck(
+                False, PROCEDURE_STEP_OUT_OF_RANGE, i, detail=f"{len(proc.steps)} steps")
+        if not proc.dom_bindings:
+            return DOM_BINDING_NOT_COMPILED, DomBindingCheck(
+                False, DOM_BINDING_NOT_COMPILED, i,
+                detail="procedure has no DOM bindings; per-step replay refused")
+        check = check_dom_binding(proc.dom_bindings[i], step.dom_evidence, step=i)
+        if not check.ok:
+            return check.reason, check
+        return Tier0Match(kind="compiled_procedure", action=proc.steps[i],
+                          procedure_id=proc.procedure_id, generation=proc.generation,
+                          step_index=i, dom_bound=True), check
 
     def _tier1b(self, step: CascadeStep, trail: list[TierTransition], llm_calls: int,
                 escalation: EscalationDecision | None) -> CascadeReceipt:
@@ -488,15 +704,27 @@ def _replace(r: CascadeReceipt, **changes: Any) -> CascadeReceipt:
 
 __all__ = [
     "CASCADE_POLICY_VERSION",
+    "DOM_BINDING_ABORT_REASONS",
+    "DOM_BINDING_EVIDENCE_MISSING",
+    "DOM_BINDING_NOT_COMPILED",
+    "DOM_DECOY_OR_STRUCTURE_MISMATCH",
+    "DUPLICATE_DOM_ID",
+    "PROCEDURE_STEP_OUT_OF_RANGE",
     "CascadeReceipt",
     "CascadeStep",
     "CompiledProcedure",
     "CuaCascadePolicy",
+    "DomBindingCheck",
+    "DomTargetBinding",
+    "DomTargetEvidence",
     "DexterAction",
     "DexterObservation",
     "FrontierProposal",
     "Tier0Match",
     "TierTransition",
+    "check_dom_binding",
+    "dom_generation_hash",
     "match_number_word_task",
     "parse_number_words",
+    "structural_dom_path",
 ]
