@@ -9,9 +9,13 @@ from typing import Sequence
 
 from .backends import probe_backends
 from .gcp_iac import (
+    ACCEL_CHOICES,
     DEFAULT_LOCAL_TUNNEL_PORT,
+    EXPORT_FORMATS,
+    TPU_ENGINES,
     audit_mirrors,
     build_gcp_plan,
+    export_tpu_iac,
     gcp_down,
     gcp_status,
     gcp_up,
@@ -53,8 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-tokens", type=int, default=640, help="Max tokens per lane")
     ap.add_argument("--think-budget", type=int, default=256, help="Thinking tokens before calm-close </think>\\n")
     ap.add_argument("--backend", choices=("auto", "cluster", "mlx", "local_http", "groq_direct"), default="auto")
-    ap.add_argument("--gcp", action="store_true", help="Run on GCP GPU cluster via IaC (reuses warm VM in <1s; pass --yes to spin up cold Spot VM)")
-    ap.add_argument("--accel", choices=("l4", "a100", "h200", "b200"), default="l4", help="GCP accelerator preset for --gcp (default: l4)")
+    ap.add_argument("--gcp", action="store_true", help="Run on GCP GPU/TPU via IaC (reuses a warm VM/TPU in <1s; pass --yes to spin up cold Spot capacity)")
+    ap.add_argument("--accel", choices=ACCEL_CHOICES, default="l4", help="GCP accelerator preset for --gcp (GPU or TPU; default: l4)")
     ap.add_argument("--idle-min", type=int, default=20, help="GCP dead-man idle auto-shutdown minutes (default: 20)")
     ap.add_argument("--max-min", type=int, default=90, help="GCP hard max-run-duration minutes (default: 90)")
     ap.add_argument("--yes", action="store_true", help="Confirm GCP Spot spend if cold spin-up is needed")
@@ -76,11 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_gcp_subcmd(argv: Sequence[str]) -> int:
-    ap = argparse.ArgumentParser(prog="z0int turbo gcp", description="Declarative GCP GPU IaC for Voltron Turbo Swarm.")
+    ap = argparse.ArgumentParser(prog="z0int turbo gcp", description="Declarative GCP GPU/TPU IaC for Voltron Turbo Swarm.")
     sub = ap.add_subparsers(dest="action", required=True)
     for name in ("plan", "up"):
         p = sub.add_parser(name)
-        p.add_argument("--accel", choices=("l4", "a100", "h200", "b200"), default="l4")
+        p.add_argument("--accel", choices=ACCEL_CHOICES, default="l4")
         p.add_argument("--project", default=None)
         p.add_argument("--zone", default=None)
         p.add_argument("--idle-min", type=int, default=20)
@@ -90,6 +94,11 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
                        help="GPU packing: single vLLM, or 2x CUDA MPS replicas with APC (+Multi-LoRA)")
         p.add_argument("--enable-lora", action="store_true", default=None,
                        help="Enable vLLM LoRA (default on for 2x_mps_apc_multilora)")
+        p.add_argument("--queued", action=argparse.BooleanOptionalAction, default=True,
+                       help="TPU only: provision through a Queued Resource (default) or --no-queued for a direct tpu-vm create")
+        p.add_argument("--tpu-engine", choices=TPU_ENGINES, default="vllm_tpu", help="TPU only: serving engine")
+        p.add_argument("--xla-cache-uri", default=None,
+                       help="TPU only: gs://bucket/prefix that persists the XLA compile cache across respawns")
         if name == "up":
             p.add_argument("--yes", action="store_true", help="Confirm Spot VM spend if no warm VM is running")
             p.add_argument("--wait-s", type=int, default=240)
@@ -98,6 +107,12 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
     ps = sub.add_parser("status")
     ps.add_argument("--project", default=None)
     ps.add_argument("--local-port", type=int, default=DEFAULT_LOCAL_TUNNEL_PORT)
+    pe = sub.add_parser("export", help="Render a TPU IaC blueprint (Terraform / SkyPilot / GKE LWS)")
+    pe.add_argument("--format", dest="fmt", choices=EXPORT_FORMATS, required=True)
+    pe.add_argument("--accel", choices=[c for c in ACCEL_CHOICES if c.startswith("tpu_")], default="tpu_v6e_8")
+    pe.add_argument("--model", default=None, help="HF model id to serve (default: the manifest's pinned Voltron model)")
+    pe.add_argument("--xla-cache-uri", default=None)
+    pe.add_argument("--out-dir", default=None, help="Write files here instead of printing them")
     pd = sub.add_parser("down")
     pd.add_argument("--project", default=None)
     pd.add_argument("--vm", default=None)
@@ -105,17 +120,42 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
     pd.add_argument("--local-port", type=int, default=DEFAULT_LOCAL_TUNNEL_PORT)
 
     a = ap.parse_args(list(argv))
+    if a.action == "export":
+        try:
+            files = export_tpu_iac(a.fmt, accel=a.accel, model_name=a.model, xla_cache_uri=a.xla_cache_uri)
+        except ValueError as e:
+            print(json.dumps({"ok": False, "error": str(e)}, indent=2))
+            return 2
+        if a.out_dir:
+            out_dir = Path(a.out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for name, text in files.items():
+                (out_dir / name).write_text(text, encoding="utf-8")
+            print(json.dumps({"ok": True, "format": a.fmt, "accel": a.accel, "out_dir": str(out_dir),
+                              "files": sorted(files)}, indent=2))
+        else:
+            for name, text in files.items():
+                print(f"# ===== {name} =====")
+                print(text.rstrip("\n"))
+        return 0
     if a.action == "plan":
-        plan = build_gcp_plan(
-            accel=a.accel,
-            project=a.project,
-            zone=a.zone,
-            idle_min=a.idle_min,
-            max_min=a.max_min,
-            local_port=a.local_port,
-            packing_mode=a.packing,
-            enable_lora=a.enable_lora,
-        )
+        try:
+            plan = build_gcp_plan(
+                accel=a.accel,
+                project=a.project,
+                zone=a.zone,
+                idle_min=a.idle_min,
+                max_min=a.max_min,
+                local_port=a.local_port,
+                packing_mode=a.packing,
+                enable_lora=a.enable_lora,
+                queued=a.queued,
+                tpu_engine=a.tpu_engine,
+                xla_cache_uri=a.xla_cache_uri,
+            )
+        except ValueError as e:
+            print(json.dumps({"ok": False, "error": str(e)}, indent=2))
+            return 2
         out = {
             "vm_name": plan.vm_name,
             "project": plan.project,
@@ -140,6 +180,19 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
             "create_cmd": " ".join(plan.create_argv),
             "ssh_tunnel_cmd": " ".join(plan.ssh_tunnel_argv),
         }
+        if plan.kind == "tpu":
+            out.update({
+                "kind": "tpu",
+                "accelerator_type": plan.accelerator_type,
+                "runtime_version": plan.runtime_version,
+                "chips": plan.chips,
+                "topology": plan.topology,
+                "queued": plan.queued,
+                "qr_name": plan.qr_name,
+                "tpu_engine": plan.tpu_engine,
+                "xla_cache_uri": plan.xla_cache_uri,
+                "internal_ips": plan.internal_ips,
+            })
         if a.show_script:
             out["startup_script"] = plan.startup_script
         print(json.dumps(out, indent=2))
@@ -148,18 +201,25 @@ def _run_gcp_subcmd(argv: Sequence[str]) -> int:
         print(json.dumps(gcp_status(project=a.project, local_port=a.local_port), indent=2))
         return 0
     if a.action == "up":
-        res = gcp_up(
-            accel=a.accel,
-            project=a.project,
-            zone=a.zone,
-            idle_min=a.idle_min,
-            max_min=a.max_min,
-            local_port=a.local_port,
-            wait_ready_s=a.wait_s,
-            yes=a.yes,
-            packing_mode=a.packing,
-            enable_lora=a.enable_lora,
-        )
+        try:
+            res = gcp_up(
+                accel=a.accel,
+                project=a.project,
+                zone=a.zone,
+                idle_min=a.idle_min,
+                max_min=a.max_min,
+                local_port=a.local_port,
+                wait_ready_s=a.wait_s,
+                yes=a.yes,
+                packing_mode=a.packing,
+                enable_lora=a.enable_lora,
+                queued=a.queued,
+                tpu_engine=a.tpu_engine,
+                xla_cache_uri=a.xla_cache_uri,
+            )
+        except ValueError as e:
+            print(json.dumps({"ok": False, "error": str(e)}, indent=2))
+            return 2
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1
     if a.action == "down":

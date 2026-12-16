@@ -1,6 +1,6 @@
 {
   "schema": "z0int.voltron_turbo_iac.v1",
-  "updated_utc": "2026-12-14",
+  "updated_utc": "2026-12-15",
   "model": {
     "hf_repo": "Akahsizrr/voltron-1.3-mini",
     "hf_revision": "e764b6c240fceba808c7e6226441f7cc52b5c047",
@@ -120,7 +120,78 @@
         },
         "measured_peak_tok_s": null,
         "parity_note": "8x B200 cluster preset (high spend; requires explicit --yes)"
+      },
+      "tpu_v6e_1": {
+        "kind": "tpu",
+        "accelerator_type": "v6e-1",
+        "runtime_version": "v2-alpha-tpuv6e",
+        "chips": 1,
+        "topology": "1x1",
+        "spot_usd_hr": 0.484,
+        "zones": ["us-east1-d", "us-south1-a", "us-central1-a"],
+        "measured_peak_tok_s": 56322,
+        "gke_tpu_accelerator": "tpu-v6e-slice",
+        "gke_machine_type": "ct6e-standard-1t",
+        "chips_per_host": 1
+      },
+      "tpu_v6e_4": {
+        "kind": "tpu",
+        "accelerator_type": "v6e-4",
+        "runtime_version": "v2-alpha-tpuv6e",
+        "chips": 4,
+        "topology": "2x2",
+        "spot_usd_hr": 1.936,
+        "zones": ["us-east1-d", "us-south1-a", "us-central1-a"],
+        "measured_peak_tok_s": 216014,
+        "gke_tpu_accelerator": "tpu-v6e-slice",
+        "gke_machine_type": "ct6e-standard-4t",
+        "chips_per_host": 4
+      },
+      "tpu_v6e_8": {
+        "kind": "tpu",
+        "accelerator_type": "v6e-8",
+        "runtime_version": "v2-alpha-tpuv6e",
+        "chips": 8,
+        "topology": "2x4",
+        "spot_usd_hr": 3.872,
+        "zones": ["us-east1-d", "us-south1-a", "us-central1-a"],
+        "measured_peak_tok_s": null,
+        "gke_tpu_accelerator": "tpu-v6e-slice",
+        "gke_machine_type": "ct6e-standard-4t",
+        "chips_per_host": 4
+      },
+      "tpu_v5e_4": {
+        "kind": "tpu",
+        "accelerator_type": "v5litepod-4",
+        "runtime_version": "v2-alpha-tpuv5-lite",
+        "chips": 4,
+        "topology": "2x2",
+        "spot_usd_hr": 1.508,
+        "zones": ["us-south1-a", "us-central1-a"],
+        "measured_peak_tok_s": null,
+        "gke_tpu_accelerator": "tpu-v5-lite-podslice",
+        "gke_machine_type": "ct5lp-hightpu-4t",
+        "chips_per_host": 4
+      },
+      "tpu_v5p_8": {
+        "kind": "tpu",
+        "accelerator_type": "v5p-8",
+        "runtime_version": "v2-alpha-tpuv5",
+        "chips": 8,
+        "topology": "2x2x1",
+        "spot_usd_hr": 3.32,
+        "zones": ["us-central1-a"],
+        "measured_peak_tok_s": null,
+        "gke_tpu_accelerator": "tpu-v5p-slice",
+        "gke_machine_type": "ct5p-hightpu-4t",
+        "chips_per_host": 4
       }
+    },
+    "tpu_trap_regions": ["europe-west4", "us-east5"],
+    "tpu_engines": {
+      "vllm_tpu": {"install": "uv pip install --prerelease=allow vllm-tpu", "serve": "vllm serve", "status": "default"},
+      "sglang_jax": {"install": "uv pip install sglang-jax", "serve": "python3 -m sgl_jax.launch_server", "status": "optional"},
+      "jax_voltron": {"install": "bring-your-own: set instance metadata jax-voltron-pip-spec to a pip spec that provides voltron_jax", "serve": "python3 -m voltron_jax.serve", "status": "experimental"}
     }
   },
   "mirrors": {
