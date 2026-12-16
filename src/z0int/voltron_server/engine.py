@@ -19,6 +19,8 @@ import gc
 import hashlib
 import json
 import os
+import re
+import sqlite3
 import sys
 import threading
 import time
@@ -200,12 +202,146 @@ def split_reasoning_and_content(raw_text: str, *, started_in_think: bool) -> tup
     return "", raw_text.strip(), True
 
 
+def _fallback_make_keys(
+    model_id: str,
+    lane_id: str,
+    tier: str,
+    messages: list[dict[str, Any]],
+    tools: Any = None,
+) -> tuple[str, str]:
+    exact_blob = json.dumps(
+        {"m": model_id, "l": lane_id, "t": tier, "msgs": messages, "tools": tools},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    norm_msgs = [
+        {
+            "role": str(m.get("role", "")).strip().lower(),
+            "content": re.sub(r"\s+", " ", str(m.get("content", ""))).strip(),
+        }
+        for m in messages
+    ]
+    norm_blob = json.dumps(
+        {"m": model_id, "l": lane_id, "t": tier, "msgs": norm_msgs, "tools": tools},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return (
+        hashlib.sha256(exact_blob.encode("utf-8")).hexdigest(),
+        hashlib.sha256(norm_blob.encode("utf-8")).hexdigest(),
+    )
+
+
+class _SqliteVerifiedCacheStore:
+    """Self-contained stdlib SQLite L1-A fallback when kvnloo/engram is not installed."""
+
+    def __init__(self, db_path: str, *, max_bytes: int, ttl_s: float) -> None:
+        self._max_bytes = int(max_bytes)
+        self._ttl_s = float(ttl_s)
+        self._lock = threading.Lock()
+        self._hits = 0
+        self._misses = 0
+        self._tokens_saved_total = 0
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        if db_path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS l1a_cache (
+                ekey TEXT PRIMARY KEY,
+                nkey TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                nbytes INTEGER NOT NULL,
+                tokens_saved INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_l1a_nkey ON l1a_cache(nkey)")
+        self._conn.commit()
+
+    def get(self, ekey: str, nkey: str) -> tuple[dict[str, Any], str] | None:
+        now = time.time()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload, created_at, tokens_saved FROM l1a_cache WHERE ekey=?",
+                (ekey,),
+            ).fetchone()
+            kind = "exact"
+            if row is None:
+                row = self._conn.execute(
+                    "SELECT payload, created_at, tokens_saved FROM l1a_cache WHERE nkey=? ORDER BY created_at DESC LIMIT 1",
+                    (nkey,),
+                ).fetchone()
+                kind = "normalized"
+            if row is None or (now - float(row[1])) > self._ttl_s:
+                self._misses += 1
+                return None
+            self._hits += 1
+            self._tokens_saved_total += int(row[2])
+            return json.loads(row[0]), kind
+
+    def put(
+        self,
+        ekey: str,
+        nkey: str,
+        record: dict[str, Any],
+        *,
+        model_id: str,
+        cartridge_id: str,
+        tier: str,
+        tokens_saved: int,
+    ) -> bool:
+        _ = (model_id, cartridge_id, tier)
+        blob = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
+        nbytes = len(blob.encode("utf-8"))
+        if nbytes > self._max_bytes:
+            return False
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO l1a_cache (ekey, nkey, payload, nbytes, tokens_saved, created_at)
+                VALUES (?,?,?,?,?,?)
+                """,
+                (ekey, nkey, blob, nbytes, int(tokens_saved), now),
+            )
+            total = int(self._conn.execute("SELECT COALESCE(SUM(nbytes), 0) FROM l1a_cache").fetchone()[0])
+            while total > self._max_bytes:
+                oldest = self._conn.execute(
+                    "SELECT ekey, nbytes FROM l1a_cache ORDER BY created_at ASC LIMIT 1"
+                ).fetchone()
+                if not oldest:
+                    break
+                self._conn.execute("DELETE FROM l1a_cache WHERE ekey=?", (oldest[0],))
+                total -= int(oldest[1])
+            self._conn.commit()
+        return True
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            cnt, nbytes = self._conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(nbytes), 0) FROM l1a_cache"
+            ).fetchone()
+            return {
+                "backend": "sqlite_fallback",
+                "entries": int(cnt),
+                "bytes": int(nbytes),
+                "hits": self._hits,
+                "misses": self._misses,
+                "tokens_saved": self._tokens_saved_total,
+            }
+
+
 class VerifiedEngramCache:
     """Mechanical-verifier-only wrapper over kvnloo/engram CacheStore (L1-A).
 
     Strict rule: NEVER caches consensus-only or unverified completions.
     Only deterministic (`temperature == 0.0`) responses verified by a real mechanical
     verifier (JSON schema, regex/PII check, unit-test execution, deterministic solver) are stored.
+    Falls back to a stdlib SQLite L1-A store when `kvnloo/engram` is not checked out locally.
     """
 
     def __init__(
@@ -215,15 +351,19 @@ class VerifiedEngramCache:
         max_bytes: int = 128 * 1024 * 1024,
         ttl_s: float = 7 * 86400,
     ) -> None:
-        _ensure_repo_on_path(DEFAULT_ENGRAM_REPO, "ENGRAM_REPO")
-        from engram.cache_store import CacheStore, make_keys  # type: ignore
-
-        self._make_keys = make_keys
         path_str = ":memory:" if db_path == ":memory:" else str(Path(db_path or DEFAULT_CACHE_DB).expanduser())
         if path_str != ":memory:":
             Path(path_str).parent.mkdir(parents=True, exist_ok=True)
         self.db_path = path_str
-        self._store = CacheStore(path_str, max_bytes=max_bytes, ttl_s=ttl_s)
+        _ensure_repo_on_path(DEFAULT_ENGRAM_REPO, "ENGRAM_REPO")
+        try:
+            from engram.cache_store import CacheStore, make_keys  # type: ignore
+
+            self._make_keys = make_keys
+            self._store: Any = CacheStore(path_str, max_bytes=max_bytes, ttl_s=ttl_s)
+        except ImportError:
+            self._make_keys = _fallback_make_keys
+            self._store = _SqliteVerifiedCacheStore(path_str, max_bytes=max_bytes, ttl_s=ttl_s)
         self._rejected_writes = 0
 
     def _keys(
