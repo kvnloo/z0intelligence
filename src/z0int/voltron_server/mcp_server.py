@@ -3,13 +3,15 @@
 Starts in <25ms using stdlib only (no MLX import inside the MCP worker) and dispatches over
 loopback HTTP to the persistent local Voltron-1.3 Arm C Q4 server on 127.0.0.1:11531.
 
-Exposes the 5 receipt-proven Voltron fast lanes + live telemetry:
+Exposes the 8 receipt-proven Voltron fast lanes + live telemetry:
   1. voltron_status
   2. voltron_summarize_grounded
   3. voltron_format_strict
   4. voltron_route_or_spec
   5. voltron_code_verified
   6. voltron_race_b8
+  7. voltron_exp_registry
+  8. voltron_blast_verify
 """
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ import sys
 from typing import Any
 
 from . import DEFAULT_CACHE_DB
+from .blast_verify import DEFAULT_MODEL as BLAST_DEFAULT_MODEL
+from .blast_verify import blast_verify
 from .engine import VerifiedEngramCache
 from .exp_registry import DEFAULT_REGISTRY_DB, ExperimentRegistry
 from .lanes import (
@@ -138,6 +142,28 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "voltron_blast_verify",
+        "description": "High-B ephemeral-context verification engine (B=16..512, enable_thinking=False). Blasts parallel Voltron candidates against an executable Python `verify(ns)` oracle in isolated subprocesses with AST dedup and short-circuit on first verified witness or counterexample (<300-token packet).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "context_spec": {"type": "string", "description": "Short specification of what candidate code must define or break."},
+                "verifier_code": {"type": "string", "description": "Python source defining verify(ns) -> bool | (bool, str)."},
+                "n_trials": {"type": "integer", "default": 64, "minimum": 1, "maximum": 512},
+                "mode": {"type": "string", "enum": ["witness", "counterexample"], "default": "witness"},
+                "backend_url": {"type": "string", "description": "Optional OpenAI-compatible /v1 URL (defaults to VOLTRON_BLAST_URL or local :11531/v1)."},
+                "model_id": {"type": "string", "default": "voltron-1.3-mini"},
+                "max_tokens": {"type": "integer", "default": 512},
+                "timeout_s": {"type": "number", "default": 15.0},
+                "chunk_size": {"type": "integer", "default": 16, "minimum": 1, "maximum": 128},
+                "exec_timeout_s": {"type": "number", "default": 2.0},
+                "short_circuit": {"type": "boolean", "default": True},
+                "use_cache": {"type": "boolean", "default": True},
+            },
+            "required": ["context_spec", "verifier_code"],
+        },
+    },
 ]
 
 
@@ -219,6 +245,26 @@ class VoltronMcpDispatcher:
             if act == "list":
                 return self.registry.list_all(args.get("status"))
             return self.registry.audit_active()
+        if name == "voltron_blast_verify":
+            default_v1 = self.client.base_url.rstrip("/")
+            if not default_v1.endswith("/v1"):
+                default_v1 = default_v1 + "/v1"
+            backend_url = str(args.get("backend_url") or os.environ.get("VOLTRON_BLAST_URL") or default_v1)
+            return blast_verify(
+                context_spec=str(args["context_spec"]),
+                verifier_code=str(args["verifier_code"]),
+                n_trials=int(args.get("n_trials", 64)),
+                mode=str(args.get("mode", "witness")),
+                backend_url=backend_url,
+                model_id=str(args.get("model_id") or BLAST_DEFAULT_MODEL),
+                enable_thinking=bool(args.get("enable_thinking", False)),
+                max_tokens=int(args.get("max_tokens", 512)),
+                timeout_s=float(args.get("timeout_s", 15.0)),
+                chunk_size=int(args.get("chunk_size", 16)),
+                exec_timeout_s=float(args.get("exec_timeout_s", 2.0)),
+                short_circuit=bool(args.get("short_circuit", True)),
+                use_cache=bool(args.get("use_cache", True)),
+            )
         raise KeyError(f"unknown tool {name!r}")
 
     def handle_jsonrpc(self, msg: dict[str, Any]) -> dict[str, Any] | None:
