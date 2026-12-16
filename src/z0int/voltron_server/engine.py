@@ -203,7 +203,7 @@ def split_reasoning_and_content(raw_text: str, *, started_in_think: bool) -> tup
 class VerifiedEngramCache:
     """Mechanical-verifier-only wrapper over kvnloo/engram CacheStore (L1-A).
 
-    Strict Council rule: NEVER caches consensus-only or unverified completions.
+    Strict rule: NEVER caches consensus-only or unverified completions.
     Only deterministic (`temperature == 0.0`) responses verified by a real mechanical
     verifier (JSON schema, regex/PII check, unit-test execution, deterministic solver) are stored.
     """

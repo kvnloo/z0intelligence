@@ -801,7 +801,7 @@ def score_p1_escalation(
     min_margin: float = 0.25,
     min_closed: float = 0.75,
 ) -> dict[str, Any]:
-    """Pure-Python P1 Vote-Margin + Closed-Fraction escalation rule (Council Day-0 proven)."""
+    """Pure-Python P1 Vote-Margin + Closed-Fraction escalation rule (Day-0 verified)."""
     total = len(lanes)
     if total == 0:
         return {
