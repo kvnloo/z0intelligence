@@ -14,6 +14,7 @@ DEFAULT_SR_SHADOW = "http://100.78.215.21:30898/v1"
 DEFAULT_BOAT = "http://127.0.0.1:8109/v1"          # Boat shim (srfree)
 DEFAULT_LOCAL = "http://127.0.0.1:11530/v1"        # Studio llama-server (never leaves the host)
 DEFAULT_LOCAL_MODEL = "qwen3.5-4b-local"
+DEFAULT_VOLTRON_LOCAL = "http://127.0.0.1:11531/v1"  # Studio local Voltron-1.3 Arm C Q4 MLX server
 
 _ROUTING_CANDIDATES = (
     Path.home() / "workspace/repos/home/policy/routing.json",
@@ -57,6 +58,8 @@ class Config:
     boat_url: str = DEFAULT_BOAT
     local_url: str = DEFAULT_LOCAL
     local_models: tuple = (DEFAULT_LOCAL_MODEL,)
+    voltron_local_url: str = ""
+    voltron_local_models: tuple = ()
     discover_local: bool = False
     live_json: Path = field(default_factory=lambda: Path.home() / ".local/state/routing/live.json")
     routing_json: Path | None = None
@@ -102,6 +105,16 @@ class Config:
         explicit_local = env.get("FUNCTIONAL_SR_LOCAL_MODELS", "").strip()
         if explicit_local:
             c.local_models = tuple(m.strip() for m in explicit_local.split(",") if m.strip())
+        v_url_env = env.get("FUNCTIONAL_SR_VOLTRON_URL")
+        if v_url_env is None:
+            c.voltron_local_url = DEFAULT_VOLTRON_LOCAL
+        elif v_url_env.strip():
+            c.voltron_local_url = _norm(v_url_env)
+        else:
+            c.voltron_local_url = ""
+        explicit_voltron = env.get("FUNCTIONAL_SR_VOLTRON_MODELS", "").strip()
+        if explicit_voltron:
+            c.voltron_local_models = tuple(m.strip() for m in explicit_voltron.split(",") if m.strip())
         discover_env = env.get("FUNCTIONAL_SR_DISCOVER_LOCAL")
         if discover_env is not None and discover_env.strip() != "":
             c.discover_local = discover_env.strip().lower() not in ("0", "false", "no", "off")

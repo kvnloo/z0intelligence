@@ -239,6 +239,8 @@ def parse_model(model: str) -> Route | None:
         return Route("endpoint", m) if m else None
     if rest == "local":
         return Route("local", floor="T0")  # local accepts everything up to T3; floor stays T0 so T0 text still works
+    if rest == "voltron":
+        return Route("voltron", floor="T0")  # Studio local Voltron-1.3 Arm C Q4 MLX (:11531), T0-T3
     if rest == "private":
         return Route("private", implies_paid=True)
     if rest == "free-private":

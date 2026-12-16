@@ -17,7 +17,8 @@ from .config import Config
 from .registry import TIERS, Registry, _extract_model_ids, _json, _limit_rows, tier_rank
 
 VIRTUAL = {  # virtual model -> (ceiling tier, description)
-    "vllm-sr/local": ("T3", "Studio llama-server only; nothing leaves the host (T0-T3; thinking auto-suppressed unless opted in)"),
+    "vllm-sr/local": ("T3", "Studio local SLMs only; nothing leaves the host (T0-T3; thinking auto-suppressed unless opted in)"),
+    "vllm-sr/voltron": ("T3", "Studio local Voltron-1.3 Arm C Q4 MLX (:11531); nothing leaves the host (T0-T3, ~280 tok/s B=1)"),
     "vllm-sr/private": ("T1", "paid seats only, needs allow_paid (implied by this model); T0-T1"),
     "vllm-sr/free-private": ("T0", "free pool, T0 public (or T1 attested anonymized); refuses anything more sensitive with 403"),
     "vllm-sr/turbo": ("T0", "fastest free first; session context (brief, tv_state, exchanges) is stripped"),
@@ -98,17 +99,19 @@ class App:
     def health(self) -> Response:
         reg, live = self.snapshot()
         targets = {"mbp_live": self.cfg.sr_url, "mbp_shadow": self.cfg.sr_shadow_url, "boat": self.cfg.boat_url, "local": self.cfg.local_url}
+        if self.cfg.voltron_local_url:
+            targets["voltron_local"] = self.cfg.voltron_local_url
         with cf.ThreadPoolExecutor(len(targets)) as ex:
             probes = dict(zip(targets, ex.map(lambda u: upstream.get_json(u + "/models", self.cfg.probe_timeout), targets.values())))
         up = {k: {"url": targets[k], "ok": v["ok"], "status": v["status"], "ms": v["ms"],
-                  **({"models": _extract_model_ids(v["data"])} if k == "local" and v["ok"] and isinstance(v.get("data"), dict) else {}),
+                  **({"models": _extract_model_ids(v["data"])} if k in ("local", "voltron_local") and v["ok"] and isinstance(v.get("data"), dict) else {}),
                   **({"error": v["error"]} if v.get("error") else {})}
               for k, v in probes.items()}
         seats = [e for e in reg.endpoints.values() if e.kind == "paid"]
         direct_eps = [e for e in reg.endpoints.values() if e.kind == "sr_free" and direct.is_direct_url(e.base_url)]
         direct_providers = sorted({direct.provider_label(e.base_url) for e in direct_eps})
         groq_direct = sum(1 for e in direct_eps if saturation.is_groq_endpoint(e))
-        ignored = {"mbp_shadow"} | ({"mbp_live"} if direct_eps else set())
+        ignored = {"mbp_shadow", "voltron_local"} | ({"mbp_live"} if direct_eps else set())
         down = [k for k, v in up.items() if not v["ok"] and k not in ignored]
         out_sum = self.outcomes.summary()
         return Response(200, {"status": "ok" if not down else "degraded", "control_plane": "up", "uptime_s": round(time.time() - self.started, 1),

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zer0.voltron-mlx</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/kvn/.local/share/z0int/venvs/voltron-mlx/bin/python</string>
+    <string>-u</string>
+    <string>-m</string>
+    <string>z0int.voltron_server.server</string>
+    <string>--host</string>
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>11531</string>
+    <string>--max-t</string>
+    <string>4096</string>
+    <string>--idle-unload-s</string>
+    <string>1800</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONPATH</key>
+    <string>/Users/kvn/workspace/repos/z0intelligence/src</string>
+    <key>LFM3_MLX_REPO</key>
+    <string>/Users/kvn/workspace/repos/lfm3-mlx</string>
+    <key>ENGRAM_REPO</key>
+    <string>/Users/kvn/workspace/repos/engram</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/kvn/.local/state/voltron-local/out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/kvn/.local/state/voltron-local/err.log</string>
+</dict>
+</plist>

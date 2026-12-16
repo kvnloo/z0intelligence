@@ -289,6 +289,18 @@ class Registry:
         for m in local_ids:
             self._add(Endpoint(id=f"local/{m}", kind="local", base_url=cfg.local_url, model=m, provider="local", family=m,
                                pinned=True, verified=True, p_accept=0.98))
+        # optional local Voltron-1.3 Arm C Q4 MLX server (:11531); silently skipped if not running
+        if cfg.voltron_local_url:
+            voltron_ids = list(cfg.voltron_local_models)
+            if not voltron_ids and cfg.discover_local:
+                from . import upstream
+                vprobe = upstream.get_json(cfg.voltron_local_url + "/models", min(cfg.probe_timeout, 0.5))
+                if vprobe.get("ok") and isinstance(vprobe.get("data"), dict):
+                    voltron_ids = _extract_model_ids(vprobe["data"])
+            for vm in voltron_ids:
+                self._add(Endpoint(id=f"local/{vm}", kind="local", base_url=cfg.voltron_local_url, model=vm,
+                                   provider="voltron-local", family=vm, pinned=True, verified=True, p_accept=0.98,
+                                   ttft_s=0.04, tps=275.0, max_concurrency=4))
         # paid seats (dispatched to a bridge; never through vllm-sr)
         for s in cfg.seats:
             url = s.get("base_url") or ""
