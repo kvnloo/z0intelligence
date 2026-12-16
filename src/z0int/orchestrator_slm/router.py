@@ -25,9 +25,10 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from z0int.orchestrator_slm.contract import RISK_TIERS, ParsedOutput, parse_output, sanitize
 
@@ -133,9 +134,46 @@ class HierarchicalOrchestratorRouter:
         return (h % 10_000) < int(round(self.audit_rate * 10_000))
 
     # ------------------------------------------------------------------ routing
-    def route(self, task: Mapping[str, Any], slm_output: Any) -> RouteDecision:
-        task_id = str(task.get("id") or task.get("task_id") or hashlib.sha256(
+    @staticmethod
+    def _task_id(task: Mapping[str, Any]) -> str:
+        return str(task.get("id") or task.get("task_id") or hashlib.sha256(
             str(task.get("prompt", "")).encode()).hexdigest()[:16])
+
+    def precheck(self, task: Mapping[str, Any]) -> RouteDecision | None:
+        """Deterministic Layer-0 pre-SLM check.
+
+        ``high_stakes`` tasks always escalate to the frontier regardless of what the local SLM proposes,
+        so callers can short-circuit before paying SLM latency and avoid generating unused proposals.
+        Returns ``None`` for non-``high_stakes`` tasks so execution proceeds to the SLM normally.
+        """
+        tier = classify_risk(task)
+        if tier != "high_stakes":
+            return None
+        task_id = self._task_id(task)
+        reasons = ["high_stakes"]
+        audit = self.should_audit_blind(task_id)
+        if audit:
+            reasons.append("blind_audit")
+        return RouteDecision(
+            task_id=task_id,
+            risk_tier=tier,
+            route="frontier",
+            reasons=reasons,
+            blind_audit=audit,
+            tau=self.tau(tier),
+            w_slm=self.w_slm,
+            proposal=None,
+        )
+
+    def route_with_slm(self, task: Mapping[str, Any], slm_fn: Callable[[Mapping[str, Any]], Any]) -> RouteDecision:
+        """Run ``precheck`` first; invoke ``slm_fn(task)`` only when the task is not deterministically escalated."""
+        fast = self.precheck(task)
+        if fast is not None:
+            return fast
+        return self.route(task, slm_fn(task))
+
+    def route(self, task: Mapping[str, Any], slm_output: Any) -> RouteDecision:
+        task_id = self._task_id(task)
         tier = classify_risk(task)
         parsed: ParsedOutput = parse_output(slm_output)
         tau = self.tau(tier)
