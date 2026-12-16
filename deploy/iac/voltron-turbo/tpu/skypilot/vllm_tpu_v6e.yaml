@@ -2,7 +2,7 @@
 # regenerate instead (a test fails on drift). Parameterized: no project, bucket or personal IDs live here.
 #
 # Usage:  sky launch -c voltron-turbo-tpu vllm_tpu_v6e.yaml --env XLA_CACHE_URI=gs://<bucket>/voltron-xla -i 20 --down
-# Spot TPU v6e-8 (~$3.872/hr). `-i 20 --down` autostops + tears the cluster down after 20 idle minutes.
+# Spot TPU v6e-8 (~$3.678/hr). `-i 20 --down` autostops + tears the cluster down after 20 idle minutes.
 # The engine binds 127.0.0.1 only: reach it with `ssh -L 18000:127.0.0.1:8000 voltron-turbo-tpu`.
 name: voltron-turbo-vllm-tpu-v6e
 
@@ -12,8 +12,8 @@ resources:
     runtime_version: v2-alpha-tpuv6e
   use_spot: true
   any_of:
-    - zone: us-east1-d
     - zone: us-south1-a
+    - zone: us-east1-d
     - zone: us-central1-a
 
 envs:

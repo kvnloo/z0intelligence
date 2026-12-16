@@ -46,11 +46,19 @@ TPU presets live in `manifest.json` next to the GPU ones (`"kind": "tpu"`). All 
 
 | Preset | Type | Chips / topology | Spot $/hr | Zones | Measured peak tok/s |
 |---|---|---|---|---|---|
-| `tpu_v6e_1` | `v6e-1` | 1 / 1x1 | 0.484 | us-east1-d, us-south1-a, us-central1-a | 56,322 |
-| `tpu_v6e_4` | `v6e-4` | 4 / 2x2 | 1.936 | same | 216,014 |
-| `tpu_v6e_8` | `v6e-8` | 8 / 2x4 | 3.872 | same | not measured |
-| `tpu_v5e_4` | `v5litepod-4` | 4 / 2x2 | 1.508 | us-south1-a, us-central1-a | not measured |
-| `tpu_v5p_8` | `v5p-8` | 8 / 2x2x1 | 3.32 | us-central1-a | not measured |
+| `tpu_v6e_1` | `v6e-1` | 1 / 1x1 | 0.46 | us-south1-a, us-east1-d, us-central1-a | 56,322 |
+| `tpu_v6e_4` | `v6e-4` | 4 / 2x2 | 1.839 | same | 216,014 |
+| `tpu_v6e_8` | `v6e-8` | 8 / 2x4 | 3.678 | same | not measured |
+| `tpu_v5e_4` | `v5litepod-4` | 4 / 2x2 | 1.509 | us-central1-a, us-west1-c | not measured |
+| `tpu_v5p_8` | `v5p-8` | 8 / 2x2x1 | 3.485 | us-central1-a | not measured |
+
+Rates are the live Cloud Billing Catalog Spot prices (service `6F81-5844-456A`, effective 2026-12-15T08:00Z), per chip-hour:
+v6e us-south1 $0.459758 (cheapest; `spot_usd_hr` is the us-south1-a rate, 1 chip = 0.46), us-east1 / us-central1 / us-west1
+$0.604165; v5e us-central1 / us-west1 / us-east1 $0.377295, but us-south1 is $0.831151 (2.20x) so Dallas is no longer a
+`tpu_v5e_4` zone; v5p us-central1 $0.871233 for 4 chips = $3.485/hr. A preset's `spot_usd_hr` is the cheapest listed zone, so
+`us-east1-d` / `us-central1-a` v6e runs cost 1.31x that figure (v6e-4 $2.417/hr). Trap regions (refused fail-closed):
+`europe-west4` (v6e $1.782, v5e $0.750), `us-east5` (v6e $1.62) and `asia-northeast1` (v6e $1.944; v5e is cheap at $0.139 but
+queueing is unsupported and egress is high).
 
 `v5p-8` keeps the manifest's `chips: 8`; a v5p chip has two TensorCores, so confirm the tensor-parallel width on real
 hardware before trusting that number.
@@ -67,7 +75,7 @@ hardware before trusting that number.
    cache exports, a self-deleting idle reaper, SHA-256 verified weights (GCS mirror, then HuggingFace), and the engine
    bound to `127.0.0.1` only.
 
-Fail-closed guards (raise before any command is built): `europe-west4` and `us-east5` (capacity/quota traps), `v5litepod`
+Fail-closed guards (raise before any command is built): `europe-west4`, `us-east5` and `asia-northeast1` (capacity/quota/cost traps), `v5litepod`
 in `us-east1-d`, `--packing` other than `single`, and `--max-min` outside 5..240.
 
 Engines (`--tpu-engine`): `vllm_tpu` (default, `uv pip install --prerelease=allow vllm-tpu`), `sglang_jax`, and
