@@ -89,7 +89,7 @@ or personal IDs.
 
 | Path | What |
 |---|---|
-| `tpu/terraform/` | `google_tpu_v2_queued_resource` (provider `google-beta`), Spot, `queueing_policy`, `enable_external_ips = false`, trap-region and v5e/us-east1-d refusal via `precondition`; `startup.sh` reads project/zone/bucket from instance metadata |
+| `tpu/terraform/` | `provisioning_mode = "queued"` (default): `terraform_data` plan guard + exact Spot `gcloud compute tpus queued-resources create` output (`google_tpu_v2_queued_resource` in `hashicorp/google-beta` lacks `spot`/`queueing_policy`/`labels`/`metadata`); `provisioning_mode = "vm"`: direct Spot `google_tpu_v2_vm` with `enable_external_ips = false`, `service_account.scope`, trap-region and v5e/us-east1-d `precondition`s, and metadata-driven `startup.sh` |
 | `tpu/skypilot/vllm_tpu_v6e.yaml` | SkyPilot task: `tpu-v6e-8`, `runtime_version: v2-alpha-tpuv6e`, persistent `VLLM_XLA_CACHE_PATH` |
 | `tpu/gke-lws/vllm_tpu_lws.yaml` | `LeaderWorkerSet` (Ray multi-host) for `vllm/vllm-tpu` |
 | `tpu/gke-lws/cluster_toolkit_v6e.yaml` | Cluster Toolkit (`gcluster`) blueprint: `gke-tpu-v6e`, `ct6e-standard-4t`, `enable_queued_provisioning` |

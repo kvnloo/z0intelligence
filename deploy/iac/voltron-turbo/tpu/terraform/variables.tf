@@ -6,6 +6,17 @@ variable "project_id" {
   type        = string
 }
 
+variable "provisioning_mode" {
+  description = ""queued" (default): fail-closed terraform_data plan emitting a Spot `gcloud compute tpus queued-resources create` command (google_tpu_v2_queued_resource lacks spot/labels/metadata/queueing_policy). "vm": direct Spot `google_tpu_v2_vm`."
+  type        = string
+  default     = "queued"
+
+  validation {
+    condition     = contains(["queued", "vm"], var.provisioning_mode)
+    error_message = "provisioning_mode must be "queued" or "vm"."
+  }
+}
+
 variable "zone" {
   description = "TPU zone. Capacity-proven zones for this preset: us-east1-d, us-south1-a, us-central1-a."
   type        = string

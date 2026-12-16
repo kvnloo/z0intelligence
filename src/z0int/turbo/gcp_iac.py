@@ -1393,11 +1393,11 @@ _EXPORT_HEADER = (
 
 _TF_MAIN = _EXPORT_HEADER + '''
 terraform {
-  required_version = ">= 1.3"
+  required_version = ">= 1.4"
   required_providers {
     google-beta = {
       source  = "hashicorp/google-beta"
-      version = ">= 5.30.0"
+      version = ">= 6.0.0"
     }
   }
 }
@@ -1408,70 +1408,121 @@ provider "google-beta" {
 }
 
 locals {
-  region = join("-", slice(split("-", var.zone), 0, 2))
-  qr_id  = "${var.node_id}-qr"
+  region    = join("-", slice(split("-", var.zone), 0, 2))
+  qr_id     = "${var.node_id}-qr"
+  is_queued = var.provisioning_mode == "queued"
   labels = {
     role         = "voltron-turbo"
     accel        = var.accel_label
     "managed-by" = "z0int-turbo-iac"
     "ttl-min"    = tostring(var.max_minutes)
   }
+  labels_csv = join(",", [for k, v in local.labels : "${k}=${v}"])
+  metadata_pairs = concat(
+    ["tpu-node-id=${var.node_id}", "tpu-qr-name=${local.qr_id}"],
+    var.model_gcs_mirror_uri == "" ? [] : ["model-gcs-mirror=${var.model_gcs_mirror_uri}"],
+    var.xla_cache_uri == "" ? [] : ["xla-cache-uri=${var.xla_cache_uri}"],
+  )
   # Fail-closed capacity traps (see manifest gcp.tpu_trap_regions).
   tpu_trap_regions = @@TRAP_REGIONS@@
+  # Exact guardrail-complete Spot Queued Resource argv (no --valid-until-time alongside --valid-until-duration).
+  queued_create_argv = concat(
+    [
+      "gcloud", "compute", "tpus", "queued-resources", "create", local.qr_id,
+      "--project=${var.project_id}",
+      "--zone=${var.zone}",
+      "--node-id=${var.node_id}",
+      "--accelerator-type=${var.accelerator_type}",
+      "--runtime-version=${var.runtime_version}",
+      "--spot",
+      "--internal-ips",
+      "--valid-until-duration=${var.max_minutes}m",
+      "--labels=${local.labels_csv}",
+      "--metadata=${join(",", local.metadata_pairs)}",
+      "--metadata-from-file=startup-script=startup.sh",
+    ],
+    var.network == "default" ? [] : ["--network=${var.network}"],
+    var.subnetwork == "" ? [] : ["--subnetwork=${var.subnetwork}"],
+    var.service_account_email == "" ? [] : [
+      "--service-account=${var.service_account_email}",
+      "--service-account-scopes=https://www.googleapis.com/auth/cloud-platform",
+    ],
+    ["--async"],
+  )
+  queued_create_command = join(" ", local.queued_create_argv)
 }
 
-resource "google_tpu_v2_queued_resource" "voltron_turbo" {
-  provider = google-beta
-  project  = var.project_id
-  name     = local.qr_id
-  zone     = var.zone
+# Default queued mode (provisioning_mode = "queued").
+# hashicorp/google-beta's `google_tpu_v2_queued_resource` schema exposes only name/zone/project/tpu.node_spec
+# (no spot, queueing_policy, labels, scheduling_config, service_account, or metadata), so instantiating it
+# would create an unlabelled, TTL-less on-demand TPU. Built-in `terraform_data` enforces all fail-closed
+# preconditions at plan time and emits the exact Spot `gcloud compute tpus queued-resources create` command.
+resource "terraform_data" "voltron_turbo_queued_plan" {
+  count = local.is_queued ? 1 : 0
 
-  tpu {
-    node_spec {
-      parent  = "projects/${var.project_id}/locations/${var.zone}"
-      node_id = var.node_id
-      node {
-        accelerator_type = var.accelerator_type
-        runtime_version  = var.runtime_version
-        labels           = local.labels
+  input = {
+    queued_resource_id = local.qr_id
+    node_id            = var.node_id
+    zone               = var.zone
+    accelerator_type   = var.accelerator_type
+    runtime_version    = var.runtime_version
+    max_minutes        = var.max_minutes
+    labels             = local.labels
+    create_command     = local.queued_create_command
+  }
 
-        # Spot capacity; the guest self-deletes the QR and node when idle (a halted TPU VM still bills).
-        scheduling_config {
-          spot = true
-        }
+  lifecycle {
+    precondition {
+      condition     = !contains(local.tpu_trap_regions, local.region)
+      error_message = "Zone is in a TPU trap region (${join(", ", local.tpu_trap_regions)}); refusing."
+    }
+    precondition {
+      condition     = !(startswith(var.accelerator_type, "v5litepod") && var.zone == "us-east1-d")
+      error_message = "v5litepod (v5e) in us-east1-d is a known trap; refusing."
+    }
+  }
+}
 
-        # Private by default: no external IPs. Reach the engine over `gcloud compute tpus tpu-vm ssh --internal-ip`.
-        network_config {
-          network             = var.network
-          subnetwork          = var.subnetwork
-          enable_external_ips = false
-        }
+# Direct Spot TPU VM mode (provisioning_mode = "vm"). `google_tpu_v2_vm` supports Spot, internal IPs, labels,
+# service_account, and startup-script metadata directly in hashicorp/google-beta.
+resource "google_tpu_v2_vm" "voltron_turbo" {
+  provider         = google-beta
+  count            = local.is_queued ? 0 : 1
+  project          = var.project_id
+  name             = var.node_id
+  zone             = var.zone
+  accelerator_type = var.accelerator_type
+  runtime_version  = var.runtime_version
+  labels           = local.labels
 
-        # The reaper calls the TPU delete API; give the node SA tpu.nodes.delete + tpu.queuedResources.delete
-        # (e.g. roles/tpu.admin on this project), otherwise it can only halt (which still bills).
-        dynamic "service_account" {
-          for_each = var.service_account_email == "" ? [] : [var.service_account_email]
-          content {
-            email  = service_account.value
-            scopes = ["https://www.googleapis.com/auth/cloud-platform"]
-          }
-        }
+  # Spot capacity; the guest self-deletes the node when idle (a halted TPU VM still bills).
+  scheduling_config {
+    spot = true
+  }
 
-        metadata = {
-          "startup-script"   = file("${path.module}/startup.sh")
-          "tpu-node-id"      = var.node_id
-          "tpu-qr-name"      = local.qr_id
-          "model-gcs-mirror" = var.model_gcs_mirror_uri
-          "xla-cache-uri"    = var.xla_cache_uri
-        }
-      }
+  # Private by default: no external IPs. Reach the engine over `gcloud compute tpus tpu-vm ssh --internal-ip`.
+  network_config {
+    network             = var.network
+    subnetwork          = var.subnetwork != "" ? var.subnetwork : null
+    enable_external_ips = false
+  }
+
+  # The reaper calls the TPU delete API; give the node SA tpu.nodes.delete (e.g. roles/tpu.admin),
+  # otherwise it can only halt (which still bills).
+  dynamic "service_account" {
+    for_each = var.service_account_email == "" ? [] : [var.service_account_email]
+    content {
+      email = service_account.value
+      scope = ["https://www.googleapis.com/auth/cloud-platform"]
     }
   }
 
-  spot {}
-
-  queueing_policy {
-    valid_until_duration = "${var.max_minutes * 60}s"
+  metadata = {
+    "startup-script"   = file("${path.module}/startup.sh")
+    "tpu-node-id"      = var.node_id
+    "tpu-qr-name"      = ""
+    "model-gcs-mirror" = var.model_gcs_mirror_uri
+    "xla-cache-uri"    = var.xla_cache_uri
   }
 
   lifecycle {
@@ -1491,6 +1542,17 @@ _TF_VARIABLES = _EXPORT_HEADER + '''
 variable "project_id" {
   description = "GCP project that owns the TPU quota (no default: set it in terraform.tfvars)."
   type        = string
+}
+
+variable "provisioning_mode" {
+  description = "\"queued\" (default): fail-closed terraform_data plan emitting a Spot `gcloud compute tpus queued-resources create` command (google_tpu_v2_queued_resource lacks spot/labels/metadata/queueing_policy). \"vm\": direct Spot `google_tpu_v2_vm`."
+  type        = string
+  default     = "queued"
+
+  validation {
+    condition     = contains(["queued", "vm"], var.provisioning_mode)
+    error_message = "provisioning_mode must be \"queued\" or \"vm\"."
+  }
 }
 
 variable "zone" {
@@ -1576,12 +1638,21 @@ variable "model_gcs_mirror_uri" {
 '''
 
 _TF_OUTPUTS = _EXPORT_HEADER + '''
+output "provisioning_mode" {
+  value = var.provisioning_mode
+}
+
 output "queued_resource_id" {
-  value = google_tpu_v2_queued_resource.voltron_turbo.name
+  value = local.is_queued ? local.qr_id : null
+}
+
+output "queued_create_command" {
+  description = "Exact Spot Queued Resource create command (queued mode only; null in vm mode)."
+  value       = try(terraform_data.voltron_turbo_queued_plan[0].input.create_command, null)
 }
 
 output "node_id" {
-  value = var.node_id
+  value = try(google_tpu_v2_vm.voltron_turbo[0].name, var.node_id)
 }
 
 output "zone" {
@@ -1599,13 +1670,14 @@ output "ssh_tunnel_command" {
 }
 
 output "teardown_command" {
-  value = "gcloud compute tpus queued-resources delete ${local.qr_id} --project=${var.project_id} --zone=${var.zone} --force --quiet"
+  value = local.is_queued ? "gcloud compute tpus queued-resources delete ${local.qr_id} --project=${var.project_id} --zone=${var.zone} --force --quiet" : "gcloud compute tpus tpu-vm delete ${var.node_id} --project=${var.project_id} --zone=${var.zone} --quiet"
 }
 '''
 
 _TF_TFVARS = '''# Copy to terraform.tfvars. Nothing here is a real ID.
 project_id = "my-gcp-project"            # REQUIRED: your project
 zone       = "@@ZONE@@"                  # one of: @@ZONES@@ (never europe-west4 / us-east5)
+# provisioning_mode    = "queued"        # "queued" (terraform_data -> gcloud QR) or "vm" (google_tpu_v2_vm)
 # max_minutes          = 90              # 5..240 hard ceiling
 # xla_cache_uri        = "gs://my-bucket/voltron-xla"   # persist the XLA compile cache
 # model_gcs_mirror_uri = "gs://my-bucket/path/to/weights"

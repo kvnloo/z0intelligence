@@ -775,14 +775,22 @@ def test_export_terraform_queued_resource_contract():
 
     tf = export_tpu_iac("terraform", accel="tpu_v6e_8", xla_cache_uri="gs://example-bucket/xla")
     main, variables, outputs = tf["main.tf"], tf["variables.tf"], tf["outputs.tf"]
-    assert 'resource "google_tpu_v2_queued_resource"' in main and "provider = google-beta" in main
-    assert "spot {}" in main and "spot = true" in main and "queueing_policy" in main and "valid_until_duration" in main
-    assert "enable_external_ips = false" in main
+    # google_tpu_v2_queued_resource in hashicorp/google-beta lacks spot/queueing_policy/labels/metadata,
+    # so queued mode uses built-in terraform_data + gcloud argv and vm mode uses google_tpu_v2_vm.
+    assert 'resource "google_tpu_v2_queued_resource"' not in main
+    assert 'resource "terraform_data" "voltron_turbo_queued_plan"' in main
+    assert 'resource "google_tpu_v2_vm" "voltron_turbo"' in main and "provider         = google-beta" in main
+    assert '"queued-resources", "create"' in main and '"--spot"' in main and '"--internal-ips"' in main
+    assert "--valid-until-duration=${var.max_minutes}m" in main
+    assert not any("--valid-until-time" in ln for ln in main.splitlines() if not ln.lstrip().startswith("#"))
+    assert "spot = true" in main and "enable_external_ips = false" in main
+    assert "scope = [" in main and "scopes = [" not in main  # google_tpu_v2_vm uses singular `scope`
     assert '["europe-west4", "us-east5"]' in main and 'startswith(var.accelerator_type, "v5litepod")' in main
     assert 'var.zone == "us-east1-d"' in main
+    assert 'variable "provisioning_mode"' in variables and 'default     = "queued"' in variables
     assert 'default     = "v6e-8"' in variables and 'default     = "v2-alpha-tpuv6e"' in variables
     assert 'default     = "gs://example-bucket/xla"' in variables
-    assert 'output "xla_cache_uri"' in outputs
+    assert 'output "xla_cache_uri"' in outputs and 'output "queued_create_command"' in outputs
     assert "project_id" in variables and 'default = "' not in variables.split('variable "project_id"')[1].split("}")[0]
     startup = tf["startup.sh"]
     assert "metadata.google.internal" in startup and "kraj" not in startup and "gs://" not in startup
