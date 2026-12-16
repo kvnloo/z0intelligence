@@ -33,7 +33,7 @@ locals {
     var.xla_cache_uri == "" ? [] : ["xla-cache-uri=${var.xla_cache_uri}"],
   )
   # Fail-closed capacity traps (see manifest gcp.tpu_trap_regions).
-  tpu_trap_regions = ["europe-west4", "us-east5"]
+  tpu_trap_regions = ["europe-west4", "us-east5", "asia-northeast1"]
   # Exact guardrail-complete Spot Queued Resource argv (no --valid-until-time alongside --valid-until-duration).
   queued_create_argv = concat(
     [

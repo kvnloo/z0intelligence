@@ -18,12 +18,12 @@ variable "provisioning_mode" {
 }
 
 variable "zone" {
-  description = "TPU zone. Capacity-proven zones for this preset: us-east1-d, us-south1-a, us-central1-a."
+  description = "TPU zone. Capacity-proven zones for this preset: us-south1-a, us-east1-d, us-central1-a."
   type        = string
-  default     = "us-east1-d"
+  default     = "us-south1-a"
 
   validation {
-    condition     = !contains(["europe-west4", "us-east5"], join("-", slice(split("-", var.zone), 0, 2)))
+    condition     = !contains(["europe-west4", "us-east5", "asia-northeast1"], join("-", slice(split("-", var.zone), 0, 2)))
     error_message = "Zone is in a TPU trap region; refusing."
   }
 }
@@ -35,7 +35,7 @@ variable "accel_label" {
 }
 
 variable "accelerator_type" {
-  description = "TPU accelerator type (tpu_v6e_8 = v6e-8, topology 2x4, ~$3.872/hr Spot)."
+  description = "TPU accelerator type (tpu_v6e_8 = v6e-8, topology 2x4, ~$3.678/hr Spot)."
   type        = string
   default     = "v6e-8"
 }

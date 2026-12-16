@@ -429,11 +429,11 @@ def test_cli_gcp_plan_packing_flag(capsys):
 
 TPU_PRESETS = {
     # accel: (accelerator_type, runtime, chips, topology, usd_hr, zones, peak)
-    "tpu_v6e_1": ("v6e-1", "v2-alpha-tpuv6e", 1, "1x1", 0.484, ["us-east1-d", "us-south1-a", "us-central1-a"], 56322),
-    "tpu_v6e_4": ("v6e-4", "v2-alpha-tpuv6e", 4, "2x2", 1.936, ["us-east1-d", "us-south1-a", "us-central1-a"], 216014),
-    "tpu_v6e_8": ("v6e-8", "v2-alpha-tpuv6e", 8, "2x4", 3.872, ["us-east1-d", "us-south1-a", "us-central1-a"], None),
-    "tpu_v5e_4": ("v5litepod-4", "v2-alpha-tpuv5-lite", 4, "2x2", 1.508, ["us-south1-a", "us-central1-a"], None),
-    "tpu_v5p_8": ("v5p-8", "v2-alpha-tpuv5", 8, "2x2x1", 3.32, ["us-central1-a"], None),
+    "tpu_v6e_1": ("v6e-1", "v2-alpha-tpuv6e", 1, "1x1", 0.46, ["us-south1-a", "us-east1-d", "us-central1-a"], 56322),
+    "tpu_v6e_4": ("v6e-4", "v2-alpha-tpuv6e", 4, "2x2", 1.839, ["us-south1-a", "us-east1-d", "us-central1-a"], 216014),
+    "tpu_v6e_8": ("v6e-8", "v2-alpha-tpuv6e", 8, "2x4", 3.678, ["us-south1-a", "us-east1-d", "us-central1-a"], None),
+    "tpu_v5e_4": ("v5litepod-4", "v2-alpha-tpuv5-lite", 4, "2x2", 1.509, ["us-central1-a", "us-west1-c"], None),
+    "tpu_v5p_8": ("v5p-8", "v2-alpha-tpuv5", 8, "2x2x1", 3.485, ["us-central1-a"], None),
 }
 
 
@@ -454,7 +454,7 @@ def test_tpu_manifest_presets_and_gpu_presets_intact():
         assert cfg["kind"] == "tpu"
         assert (cfg["accelerator_type"], cfg["runtime_version"], cfg["chips"], cfg["topology"]) == (atype, runtime, chips, topo)
         assert cfg["spot_usd_hr"] == usd and cfg["zones"] == zones and cfg["measured_peak_tok_s"] == peak
-    assert gcp["tpu_trap_regions"] == ["europe-west4", "us-east5"]
+    assert gcp["tpu_trap_regions"] == ["europe-west4", "us-east5", "asia-northeast1"]
     assert set(gcp["tpu_engines"]) == {"vllm_tpu", "sglang_jax", "jax_voltron"}
     assert "vllm-tpu" in gcp["tpu_engines"]["vllm_tpu"]["install"]
 
@@ -465,15 +465,15 @@ def test_tpu_plan_defaults_to_queued_spot_create_argv():
     plan = build_gcp_plan(accel="tpu_v6e_4", project="p", vm_name="voltron-turbo-t1", max_min=60)
     assert (plan.kind, plan.queued, plan.tpu_engine, plan.xla_cache_uri, plan.internal_ips) == (
         "tpu", True, "vllm_tpu", None, True)
-    assert plan.qr_name == "voltron-turbo-t1-qr" and plan.zone == "us-east1-d"
+    assert plan.qr_name == "voltron-turbo-t1-qr" and plan.zone == "us-south1-a"
     assert plan.create_argv == [
         "gcloud", "compute", "tpus", "queued-resources", "create", "voltron-turbo-t1-qr",
-        "--project=p", "--zone=us-east1-d", "--node-id=voltron-turbo-t1",
+        "--project=p", "--zone=us-south1-a", "--node-id=voltron-turbo-t1",
         "--accelerator-type=v6e-4", "--runtime-version=v2-alpha-tpuv6e", "--spot", "--internal-ips",
         "--valid-until-duration=60m",
         "--labels=role=voltron-turbo,accel=tpu_v6e_4,managed-by=z0int-turbo-iac,ttl-min=60", "--async",
     ]
-    assert (plan.spot_usd_hr, plan.chips, plan.topology, plan.accelerator_type) == (1.936, 4, "2x2", "v6e-4")
+    assert (plan.spot_usd_hr, plan.chips, plan.topology, plan.accelerator_type) == (1.839, 4, "2x2", "v6e-4")
 
 
 def test_tpu_plan_direct_create_when_not_queued_and_internal_ips_toggle():
@@ -494,7 +494,7 @@ def test_tpu_ssh_tunnel_argv_exact():
 
     plan = build_gcp_plan(accel="tpu_v6e_1", project="p", vm_name="voltron-turbo-s", local_port=19000, remote_port=8123)
     assert plan.ssh_tunnel_argv == [
-        "gcloud", "compute", "tpus", "tpu-vm", "ssh", "voltron-turbo-s", "--project=p", "--zone=us-east1-d",
+        "gcloud", "compute", "tpus", "tpu-vm", "ssh", "voltron-turbo-s", "--project=p", "--zone=us-south1-a",
         "--internal-ip", "--quiet", "--",
         "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
         "-fNL", "127.0.0.1:19000:127.0.0.1:8123",
@@ -518,7 +518,7 @@ def test_ensure_ssh_tunnel_tpu_uses_tpu_vm_ssh(monkeypatch):
     assert calls[0][:4] == ["gcloud", "compute", "ssh", "vm"]
 
 
-@pytest.mark.parametrize("zone", ["europe-west4-a", "europe-west4-b", "us-east5-a", "us-east5-b"])
+@pytest.mark.parametrize("zone", ["europe-west4-a", "europe-west4-b", "us-east5-a", "us-east5-b", "asia-northeast1-a", "asia-northeast1-b"])
 def test_tpu_trap_regions_refuse_fail_closed(zone):
     from z0int.turbo.gcp_iac import build_gcp_plan
 
@@ -531,7 +531,9 @@ def test_tpu_v5e_refused_in_us_east1_d_but_ok_elsewhere():
 
     with pytest.raises(ValueError, match="us-east1-d"):
         build_gcp_plan(accel="tpu_v5e_4", zone="us-east1-d")
-    assert build_gcp_plan(accel="tpu_v5e_4", zone="us-south1-a").zone == "us-south1-a"
+    assert build_gcp_plan(accel="tpu_v5e_4").zone == "us-central1-a"   # cheapest v5e zone first (us-south1-a is 2.20x)
+    assert "us-south1-a" not in build_gcp_plan(accel="tpu_v5e_4").zones_tried
+    assert build_gcp_plan(accel="tpu_v5e_4", zone="us-west1-c").zone == "us-west1-c"
     assert "us-east1-d" not in build_gcp_plan(accel="tpu_v5e_4").zones_tried
     assert build_gcp_plan(accel="tpu_v6e_4", zone="us-east1-d").zone == "us-east1-d"
 
@@ -570,8 +572,8 @@ def test_tpu_startup_script_order_reaper_and_loopback_only():
     assert "--host 127.0.0.1" in sc and "0.0.0.0" not in sc and "--tensor-parallel-size 8" in sc
     assert "--enable-external" not in sc and "uv pip install --prerelease=allow vllm-tpu" in sc
     # self-deleting reaper: deletes the QR (--force) then the node through the API, with halt only as the last resort
-    assert "gcloud compute tpus queued-resources delete voltron-turbo-x-qr --project=p --zone=us-east1-d --force --quiet" in sc
-    assert "gcloud compute tpus tpu-vm delete voltron-turbo-x --project=p --zone=us-east1-d --quiet" in sc
+    assert "gcloud compute tpus queued-resources delete voltron-turbo-x-qr --project=p --zone=us-south1-a --force --quiet" in sc
+    assert "gcloud compute tpus tpu-vm delete voltron-turbo-x --project=p --zone=us-south1-a --quiet" in sc
     assert sc.index("tpu-vm delete") < sc.index("shutdown -h now")
     assert 'TURBO_IDLE_S", "900"' in sc and 'TURBO_MAX_S", "4500"' in sc
     assert "halted TPU VMs still bill" in sc
@@ -693,7 +695,7 @@ def test_list_turbo_tpus_and_qrs_parse_gcloud_json(monkeypatch):
     assert qrs[0]["name"] == "voltron-turbo-a-qr" and qrs[0]["state"] == "ACTIVE"
     scanned = {a for c in seen for a in c if a.startswith("--zone=")}
     assert "--zone=us-east1-d" in scanned and "--zone=us-central1-a" in scanned
-    assert not any(z in scanned for z in ("--zone=europe-west4-a", "--zone=us-east5-a"))
+    assert not any(z in scanned for z in ("--zone=europe-west4-a", "--zone=us-east5-a", "--zone=asia-northeast1-b"))
 
 
 def test_gcp_up_tpu_requires_yes_then_creates_queued_with_startup_script(monkeypatch):
@@ -702,7 +704,7 @@ def test_gcp_up_tpu_requires_yes_then_creates_queued_with_startup_script(monkeyp
     st = _tpu_state(monkeypatch, gcp_iac)
     res = gcp_iac.gcp_up(accel="tpu_v6e_4", project="p", yes=False)
     assert res["ok"] is False and res["action"] == "spend_confirmation_required"
-    assert res["plan"]["spot_usd_hr"] == 1.936 and res["plan"]["max_cost_usd"] == 2.9
+    assert res["plan"]["spot_usd_hr"] == 1.839 and res["plan"]["max_cost_usd"] == 2.76
     assert "queued-resources create" in res["plan"]["create_cmd"] and st["calls"] == []
 
     seen_script = {}
@@ -716,7 +718,7 @@ def test_gcp_up_tpu_requires_yes_then_creates_queued_with_startup_script(monkeyp
     monkeypatch.setattr(gcp_iac, "_run_cmd", run)
     monkeypatch.setattr(gcp_iac.time, "sleep", lambda s: None)
     out = gcp_iac.gcp_up(accel="tpu_v6e_4", project="p", yes=True, wait_ready_s=0)
-    assert out["action"] == "queued_spot_tpu" and out["ok"] is False and "hint" in out and out["zone"] == "us-east1-d"
+    assert out["action"] == "queued_spot_tpu" and out["ok"] is False and "hint" in out and out["zone"] == "us-south1-a"
     argv = st["calls"][0]
     assert argv[:5] == ["gcloud", "compute", "tpus", "queued-resources", "create"]
     assert "--spot" in argv and "--async" in argv and "--internal-ips" in argv
@@ -785,7 +787,7 @@ def test_export_terraform_queued_resource_contract():
     assert not any("--valid-until-time" in ln for ln in main.splitlines() if not ln.lstrip().startswith("#"))
     assert "spot = true" in main and "enable_external_ips = false" in main
     assert "scope = [" in main and "scopes = [" not in main  # google_tpu_v2_vm uses singular `scope`
-    assert '["europe-west4", "us-east5"]' in main and 'startswith(var.accelerator_type, "v5litepod")' in main
+    assert '["europe-west4", "us-east5", "asia-northeast1"]' in main and 'startswith(var.accelerator_type, "v5litepod")' in main
     assert 'var.zone == "us-east1-d"' in main
     assert 'variable "provisioning_mode"' in variables and 'default     = "queued"' in variables
     assert 'default     = "v6e-8"' in variables and 'default     = "v2-alpha-tpuv6e"' in variables
@@ -847,7 +849,7 @@ def test_cli_gcp_plan_tpu_smoke_and_refusals(capsys):
     rc = turbo_cli_main(["gcp", "plan", "--accel", "tpu_v6e_4", "--xla-cache-uri", "gs://b/x", "--tpu-engine", "sglang_jax"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0 and out["kind"] == "tpu" and out["queued"] is True and out["tpu_engine"] == "sglang_jax"
-    assert out["xla_cache_uri"] == "gs://b/x" and out["max_cost_usd"] == 2.9 and "queued-resources create" in out["create_cmd"]
+    assert out["xla_cache_uri"] == "gs://b/x" and out["max_cost_usd"] == 2.76 and "queued-resources create" in out["create_cmd"]
     rc = turbo_cli_main(["gcp", "plan", "--accel", "tpu_v5p_8", "--no-queued", "--show-script"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0 and out["queued"] is False and "tpu-vm create" in out["create_cmd"] and "shutdown -h +90" in out["startup_script"]
