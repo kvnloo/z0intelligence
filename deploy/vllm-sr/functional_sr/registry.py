@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import direct, outcomes
+from . import direct, outcomes, routes
 from .config import Config
 
 TIERS = ("T0", "T1", "T2", "T3", "T4")
@@ -299,6 +299,7 @@ class Registry:
                                headers=dict(s.get("headers") or {}), configured=bool(url),
                                max_concurrency=int(s.get("max_concurrency", 0))))
         self._apply_outcomes()
+        routes.apply(self.endpoints, self.cfg.routes_dir, self.notes)
 
     def _apply_outcomes(self):
         if self.cfg.outcomes_jsonl is None:
