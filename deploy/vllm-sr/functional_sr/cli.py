@@ -41,8 +41,32 @@ def main(argv=None) -> int:
     p.add_argument("--port", type=int, default=11530)
     sub.add_parser("outcomes", help="summarize recency-decayed execution & verified outcome stats")
     sub.add_parser("shield-status", help="summarize Loop 1 Known-State Shield shadow telemetry")
+    p = sub.add_parser("route", help="per-route switch: list | disable <id> --reason R | enable <id> --reason R | rollback <id>")
+    p.add_argument("action", choices=("list", "disable", "enable", "rollback"))
+    p.add_argument("route_id", nargs="?")
+    p.add_argument("--reason", default="")
+    p.add_argument("--actor", default="operator")
+    p.add_argument("--dir", help="routes dir (default FUNCTIONAL_SR_ROUTES_DIR or ~/.local/state/functional-sr/routes)")
     a = ap.parse_args(argv)
     cfg = Config.from_env()
+    if a.cmd == "route":
+        from . import routes as _routes
+        d = Path(a.dir).expanduser() if a.dir else (cfg.routes_dir or _routes.default_dir())
+        if a.action == "list":
+            print(json.dumps({"routes_dir": str(d), "routes": _routes.list_routes(d)}, indent=2))
+            return 0
+        if not a.route_id:
+            ap.error("route_id required")
+        if a.action in ("disable", "enable") and not a.reason:
+            ap.error("--reason required")
+        try:
+            r = (_routes.rollback(d, a.route_id, actor=a.actor, reason=a.reason or "rollback") if a.action == "rollback"
+                 else _routes.set_enabled(d, a.route_id, a.action == "enable", actor=a.actor, reason=a.reason))
+        except (ValueError, LookupError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps(r, indent=2))
+        return 0
     app = server.App(cfg)
 
     def emit(resp: server.Response) -> int:

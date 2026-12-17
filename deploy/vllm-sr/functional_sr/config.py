@@ -75,6 +75,7 @@ class Config:
     shield_deadline_ms: float = 80.0
     shield_conf_thresh: float = 0.95
     shield_temp: float = 2.22592
+    routes_dir: Path | None = None    # per-route disable switch dir (routes.py); None = switch off
     shield_idle_unload_s: float = 300.0  # 0 disables idle unload of the Voltron MLX model
     saturate_free: bool = False
     direct_free: bool = False
@@ -144,6 +145,11 @@ class Config:
             c.shield_temp = float(env["FUNCTIONAL_SR_SHIELD_TEMP"])
         if env.get("FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S", "").strip():
             c.shield_idle_unload_s = max(0.0, float(env["FUNCTIONAL_SR_SHIELD_IDLE_UNLOAD_S"]))
+        rd = env.get("FUNCTIONAL_SR_ROUTES_DIR")
+        if rd is None:
+            c.routes_dir = Path.home() / ".local/state/functional-sr/routes"
+        elif rd.strip():
+            c.routes_dir = Path(rd).expanduser()
         sat_on = env.get("FUNCTIONAL_SR_SATURATE_FREE")
         if sat_on is None or sat_on.strip() == "":
             c.saturate_free = True
