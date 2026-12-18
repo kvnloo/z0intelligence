@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars. Nothing here is a real ID.
+project_id = "my-gcp-project"            # REQUIRED: your project
+zone       = "us-south1-a"                  # one of: us-south1-a, us-east1-d, us-central1-a (never europe-west4 / us-east5)
+# provisioning_mode    = "queued"        # "queued" (terraform_data -> gcloud QR) or "vm" (google_tpu_v2_vm)
+# max_minutes          = 90              # 5..240 hard ceiling
+# xla_cache_uri        = "gs://my-bucket/voltron-xla"   # persist the XLA compile cache
+# model_gcs_mirror_uri = "gs://my-bucket/path/to/weights"
+# service_account_email = "tpu-node@my-gcp-project.iam.gserviceaccount.com"

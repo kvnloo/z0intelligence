@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import aodl_bridge, direct, outcomes, quota, saturation, security, tokenomics, upstream
+from . import aodl_bridge, direct, outcomes, quota, saturation, security, shield, tokenomics, upstream
 from .config import Config
 from .registry import TIERS, Registry, _extract_model_ids, _json, _limit_rows, tier_rank
 
@@ -56,11 +56,22 @@ def _truthy(v) -> bool | None:
 
 
 class App:
-    def __init__(self, cfg: Config, chat=upstream.chat, boat_health_fn=None):
+    def __init__(self, cfg: Config, chat=upstream.chat, boat_health_fn=None, shield_backend=None):
         self.cfg, self.chat = cfg, chat
         self._boat_health_fn = boat_health_fn
         self.outcomes = outcomes.OutcomeStore(cfg.outcomes_jsonl)
         self.saturation = saturation.SaturationTracker(cfg.saturation_json)
+        self.shield = shield.KnownStateShield(
+            store=shield.ShieldStore(cfg.shield_shadow_jsonl),
+            backend=shield_backend,
+            shadow_only=cfg.shield_shadow_only,
+            deadline_ms=cfg.shield_deadline_ms,
+            conf_thresh=cfg.shield_conf_thresh,
+            temp=cfg.shield_temp,
+            trace_dir=cfg.shield_trace_dir,
+            model_path=cfg.shield_model_path,
+            idle_unload_s=cfg.shield_idle_unload_s,
+        )
         self._snap, self._at, self._lock = None, 0.0, threading.Lock()
         self._boat_health, self._boat_health_at = None, 0.0
         self.started = time.time()
@@ -212,6 +223,24 @@ class App:
         except ValueError as e:
             return err(400, "invalid_privacy_tier", str(e))
         return Response(200, security.classify(declared, security.extract_text(body), san).public())
+
+    def shield_status(self) -> Response:
+        return Response(200, self.shield.status())
+
+    def shield_resolve(self, body: dict, headers: dict) -> Response:
+        try:
+            declared, _, san = self._tier_args(body, headers)
+        except ValueError as e:
+            return err(400, "invalid_privacy_tier", str(e))
+        status, payload = self.shield.resolve(body, declared_tier=declared, sanitized=san)
+        hdrs = {}
+        if status == 200 and isinstance(payload, dict):
+            priv = payload.get("privacy") or {}
+            hdrs = {
+                "X-Functional-SR-Tier": str(priv.get("effective", "")),
+                "X-Functional-SR-Shield-Shadow": "true" if payload.get("shadow_only") else "false",
+            }
+        return Response(status, payload, hdrs)
 
     def _topology(self, body: dict, headers: dict, compile_only: bool) -> Response:
         reg, live = self.snapshot()
@@ -385,7 +414,8 @@ class App:
             return {"/health": self.health, "/v1/health": self.health, "/v1/models": self.models,
                     "/v1/outcomes": self.get_outcomes, "/v1/quota": self.quota_snapshot,
                     "/quota": self.quota_snapshot, "/v1/saturation": self.saturation_snapshot,
-                    "/saturation": self.saturation_snapshot}.get(path, lambda: err(404, "not_found", path))()
+                    "/saturation": self.saturation_snapshot,
+                    "/v1/shield/status": self.shield_status}.get(path, lambda: err(404, "not_found", path))()
         if method == "POST":
             if not isinstance(body, dict):
                 return err(400, "invalid_request", "body must be a JSON object")
@@ -393,6 +423,7 @@ class App:
                      "/v1/lanes": lambda: self.lanes(body, headers),
                      "/v1/classify": lambda: self.classify(body, headers),
                      "/v1/outcomes": lambda: self.post_outcomes(body),
+                     "/v1/shield/resolve": lambda: self.shield_resolve(body, headers),
                      "/v1/topology/run": lambda: self._topology(body, headers, False),
                      "/v1/topology/compile": lambda: self._topology(body, headers, True)}
             fn = table.get(path)
@@ -470,7 +501,7 @@ def build_server(cfg: Config, app: App | None = None) -> tuple[ThreadingHTTPServ
 
 def serve(cfg: Config | None = None):
     cfg = cfg or Config.from_env()
-    srv, _ = build_server(cfg)
+    srv, app = build_server(cfg)
     print(f"functional-sr listening on http://{cfg.host}:{cfg.port}/v1 (sr={cfg.sr_url} boat={cfg.boat_url} local={cfg.local_url})", flush=True)
     try:
         srv.serve_forever()
@@ -478,3 +509,4 @@ def serve(cfg: Config | None = None):
         pass
     finally:
         srv.server_close()
+        app.shield.close()

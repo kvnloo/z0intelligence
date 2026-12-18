@@ -1,0 +1,4 @@
+{
+  "_doc": "Hot-pluggable Tier-2 HF specialists. Each entry is a ModelProfile dict; backend_url must be hf:// or local. Empty until a specialist is benchmarked.",
+  "specialists": []
+}
