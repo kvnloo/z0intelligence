@@ -141,6 +141,7 @@ if __name__ == "__main__":
     inputs, models = map(json.loads, sys.argv[1:])
     with Path("/var/lib/z0tq/trials.jsonl").open("x") as output:
         for pair, arm_trials in zip(models, schedule(), strict=True):
-            run(*pair, inputs, arm_trials, output)
+            source, digest = pair
+            run(source, digest, inputs, arm_trials, output)
             gc.collect()
             import_module("torch").cuda.empty_cache()
