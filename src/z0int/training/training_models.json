@@ -1,0 +1,32 @@
+{
+  "inkling_2_mini": {
+    "repo": "thinkingmachines/Inkling-2-Mini", "revision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
+    "family": "inkling2", "format": "NVFP4/MXFP8+BF16", "weight_gb": 19.53, "mtp_gb": 0.64,
+    "allowed_accelerators": ["a2-highgpu-2g:spot", "a2-highgpu-4g:spot", "v5litepod-8:spot"]
+  },
+  "inkling_2_varloop": {
+    "repo": "thinkingmachines/TML-d24-varloop-research", "revision": "422ff4f8301c1e26ffbc3ec999a16f4bb450e78c",
+    "family": "inkling2", "format": "NVFP4/MXFP8+BF16", "max_passes": 5,
+    "allowed_accelerators": ["a2-highgpu-2g:spot", "a2-highgpu-4g:spot", "v5litepod-8:spot"]
+  },
+  "inkling_2_dflash2": {
+    "repo": "incoai/Inkling-2-Mini-DFlash2", "revision": "4f9088ea66c21f2b99ed657d1941c306b03e84d2",
+    "family": "dflash2", "format": "BF16", "weight_gb": 0.99,
+    "allowed_accelerators": ["a2-highgpu-1g:spot", "g2-standard-8:spot"]
+  },
+  "voltron_1_3_mini": {
+    "repo": "Akahsizrr/voltron-1.3-mini", "revision": "e764b6c240fceba808c7e6226441f7cc52b5c047",
+    "family": "hf_causal", "format": "BF16", "weight_gb": 3.73,
+    "allowed_accelerators": ["a2-highgpu-1g:spot", "g2-standard-8:spot"]
+  },
+  "qwen3_5_4b": {
+    "repo": "Qwen/Qwen3.5-4B", "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+    "family": "hf_causal", "format": "BF16",
+    "allowed_accelerators": ["a2-highgpu-1g:spot", "g2-standard-8:spot", "v5litepod-4:spot"]
+  },
+  "hobbylm_embed_140m": {
+    "repo": "harims95/hobbylm-embed-140m", "revision": "21736fa88688e1a71b51c3db491113234ef93029",
+    "family": "embedding", "format": "safetensors",
+    "allowed_accelerators": ["g2-standard-8:spot"]
+  }
+}
