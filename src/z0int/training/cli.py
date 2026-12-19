@@ -17,6 +17,7 @@ def main(argv):
         "group", choices=["models", "queue", "receipts", "gc", "octave", "fleet"]
     )
     p.add_argument("--zone")
+    p.add_argument("--count", type=int)
     p.add_argument("--octave-path", type=Path)
     p.add_argument("action", nargs="?")
     p.add_argument("--model")
@@ -33,9 +34,11 @@ def main(argv):
     mode.add_argument("--execute", action="store_true")
     mode.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
+    if a.count is not None and (a.group, a.action) != ("fleet", "sweep"):
+        p.error("--count requires fleet sweep")
     directory = registry.root(a.state_dir)
     actions = {
-        "fleet": ["mirror", "smoke"],
+        "fleet": ["mirror", "smoke", "sweep"],
         "models": ["list", "show", "check"],
         "queue": ["list", "status", "add", "step", "cancel"],
         "receipts": ["list", "record", "decide"],
@@ -54,7 +57,11 @@ def main(argv):
 
             if not (a.project and a.zone and a.id):
                 p.error("--project, --zone and --id required")
-            if a.action == "smoke":
+            if a.action == "sweep":
+                from .gcp_runner import launch_sweep
+
+                result = launch_sweep(directory, a)
+            elif a.action == "smoke":
                 if not a.file:
                     p.error("--file mirror manifest required")
                 job = queue.snapshot(queue.history(directory))[a.id]

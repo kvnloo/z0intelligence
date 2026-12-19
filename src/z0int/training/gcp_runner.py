@@ -264,7 +264,11 @@ def launch_smoke(directory, project, zone, job, manifest, execute=False):
         ],
         dest,
         seconds,
-        [here / "guard.py", here / "workers/inkling2_worker.py"],
+        [
+            here / "guard.py",
+            here / "workers/checkpoint.py",
+            here / "workers/inkling2_worker.py",
+        ],
     )
     if not execute:
         return cmd
@@ -276,6 +280,92 @@ def launch_smoke(directory, project, zone, job, manifest, execute=False):
     ):
         raise ValueError("remote manifest changed")
     return submit(directory, cmd, script, body, dest, reservation)
+
+
+def launch_sweep(directory, args):
+    from .guard import verify_packet
+    from .octave_bridge import load, study
+    from .queue import digest
+    from .registry import get_model_spec
+
+    if args.count != 2 or not re.fullmatch("us-central1-[abcf]", args.zone):
+        raise ValueError("sweep requires two co-located A100s")
+    if not args.prereg or not args.sha or args.dataset or args.file:
+        raise ValueError("provide only a pinned dev preregistration")
+    packet = verify_packet(args.prereg, args.sha)
+    options = study(load(args.octave_path), packet)
+    prompts = packet["prompts"]
+    if (
+        not prompts
+        or not options["cutlist"].check(json.dumps(packet)).passed
+        or {k: hashlib.sha256(q.encode()).hexdigest() for k, q in prompts.items()}
+        != packet["splits"]["val"]
+    ):
+        raise ValueError("invalid dev panel")
+    bucket = mirror_bucket(args.project, args.zone)
+    suffix = "sweep-" + args.id
+    name = "z0tq-" + suffix
+    dest = bucket + "/z0int-training-queue/" + name
+    script = directory / (name + ".sh")
+    models = []
+    for key in ("mini", "varloop"):
+        spec = get_model_spec("inkling_2_" + key, directory)
+        source = f"{bucket}/hf/{spec.repo}/{spec.revision}"
+        assert_training_clean(gcs_uris=[source, dest])
+        pin = packet["mirrors"][key]
+        if spec.revision != pin["revision"] or not re.fullmatch(
+            "[0-9a-f]{64}", pin["manifest"]
+        ):
+            raise ValueError("mirror pin")
+        models.append((source, pin["manifest"]))
+        validate_accelerator_for_model(spec, "a2-highgpu-2g:spot")
+    cmd = next(
+        c
+        for c in plans(spec, args.project, [args.zone], suffix, script)
+        if "--machine-type=a2-highgpu-2g" in c
+    )
+    cmd[cmd.index("--image-family=gpu-slm-golden")] = "--image=gpu-slm-golden-v1"
+    cmd += ["--scopes=storage-rw", "--boot-disk-size=180GB", "--format=json"]
+    here = Path(__file__).parent
+    files = [
+        here / f for f in ("guard.py", "workers/checkpoint.py", "workers/sweep.py")
+    ]
+    if packet["workers"] != {f.name: digest(f) for f in files}:
+        raise ValueError("worker drift")
+    body = startup(
+        [
+            "/opt/slm-venv/bin/python",
+            "-u",
+            "/run/z0tq/sweep.py",
+            json.dumps(prompts),
+            json.dumps(models),
+        ],
+        dest,
+        files=files,
+    )
+    if not args.execute:
+        return cmd
+    for source, manifest in models:
+        raw = subprocess.check_output(
+            ["gcloud", "storage", "cat", source + "/SHA256.json"], timeout=25
+        )
+        if hashlib.sha256(raw).hexdigest() != manifest:
+            raise ValueError("mirror changed")
+    if any(
+        json.loads(subprocess.check_output(c, timeout=20))
+        for c in inventory(args.project)
+    ):
+        raise ValueError("non-empty fleet")
+    if digest(directory / "spend.jsonl") != packet["opening_ledger"]:
+        raise ValueError("budget ledger changed")
+    receipt = submit(directory, cmd, script, body, dest, "3.50")
+    deadline = time.monotonic() + 3750
+    while time.monotonic() < deadline:
+        if monitor(args.project, name, dest) == "verified_exit":
+            spend(directory, name, "delete")
+            return receipt
+        print("pending", name, flush=True)
+    raise RuntimeError("fleet timeout; reconcile inventory before retry")
 
 
 def monitor(project, name, destination, attempts=3):
